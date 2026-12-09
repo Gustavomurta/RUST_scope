@@ -1,46 +1,36 @@
 
-# Rust Oscilloscope — Etapa 1
 
-Protótipo inicial para Windows 11, usando Rust + eframe/egui.
+# Rust Oscilloscope — Stage 1
 
-## O que esta etapa contém
+Initial prototype for Windows 11, built using Rust + eframe/egui.
 
-- Janela inicialmente dimensionada para 1920 × 1080 (redimensionável).
-- Área de waveform com grade de 10 × 8 divisões.
-- Dois canais simultâneos:
-  - CH1 amarelo
-  - CH2 azul-ciano
-- Geradores matemáticos independentes (senoides).
-- Controles de amplitude, frequência, V/div e ms/div.
-- Botões RUN, STOP e SINGLE (SINGLE ainda é um marcador de estado; aquisição single real será implementada depois).
-- Painel de medições ilustrativas.
+## What this stage includes
 
-## O que ainda NÃO está implementado
+- Window initially sized at 1920 × 1080 (resizable).
+- Waveform area with a 10 × 8 division grid.
+- Two simultaneous channels:
+- CH1: yellow
+- CH2: cyan
+- Independent mathematical signal generators (sine waves).
+- Controls for amplitude, frequency, V/div, and ms/div.
+- RUN, STOP, and SINGLE buttons (SINGLE is currently just a state indicator; actual single-acquisition functionality will be implemented later).
+- Panel for illustrative measurements.
 
-- Leitura de arquivo RAW.
-- Buffer circular de aquisição.
-- Trigger real.
-- FFT.
-- Comunicação USB com FX2LP.
-- Medições calculadas a partir de amostras adquiridas.
+## Building on Windows 11
 
-## Compilar no Windows 11
+Install Rust via the official website: https://www.rust-lang.org/tools/install
 
-Instale Rust pelo site oficial: https://www.rust-lang.org/tools/install
-
-Abra PowerShell nesta pasta e execute:
+Open PowerShell in this folder and run:
 
 ```powershell
 cargo check
 cargo run --release
 ```
 
-Na primeira compilação, Cargo baixa as dependências.
+During the first build, Cargo will download the necessary dependencies.
 
-## Formato RAW planejado
 
-- Dois canais, amostras intercaladas.
-- Cada amostra é `i16` little-endian.
-- Ordem: CH1[0], CH2[0], CH1[1], CH2[1], ...
-- Sem cabeçalho no arquivo de amostras.
-- Metadados (taxa de amostragem, escalas e offset) ficarão em configuração separada.
+
+
+
+
