@@ -24,7 +24,7 @@ Open PowerShell in this folder and run:
 
 ```powershell
 cargo check
-cargo run --release
+cargo build --release
 ```
 
 During the first build, Cargo will download the necessary dependencies.
