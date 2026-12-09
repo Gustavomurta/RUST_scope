@@ -4,6 +4,15 @@
 
 Initial prototype for Windows 11, built using Rust + eframe/egui.
 
+I have a great appreciation for oscilloscopes. I have been studying them since the 1980s.
+I have always wanted to develop a graphical interface for a digital storage oscilloscope.
+
+However, I am a hardware specialist, not a software one. That is why I decided to develop this project using ChatGPT.
+I chose the Rust language because it is efficient and modern, even though I only have a basic understanding of it.
+
+To my great surprise, ChatGPT complied with all my requests and developed the entire program! Incredible!
+After a day of development, the first prototype was ready.
+
 ## What this stage includes
 
 - Window initially sized at 1920 × 1080 (resizable).
