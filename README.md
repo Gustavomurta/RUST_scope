@@ -13,3 +13,6 @@ RUST Programming - developed by ChatGPT.
 <h2>Rust Scope - light mode</h2>
 
 <img src="[./Images/Rust_scope_20261209_173540.jpg" width="700">
+
+
+*.rs linguist-detectable=true
