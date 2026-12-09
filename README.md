@@ -8,8 +8,8 @@ RUST Programming - developed by ChatGPT.
 
 <h2>RUST Scope - dark mode</h2>
 
-<img src="[Images/Rust_scope_20261209_173535.jpg" width="700">
+<img src="[/Images/Rust_scope_20261209_173535.jpg" width="700">
 
 <h2>Rust Scope - light mode</h2>
 
-<img src="[Images/Rust_scope_20261209_173540.jpg" width="700">
+<img src="[/Images/Rust_scope_20261209_173540.jpg" width="700">
