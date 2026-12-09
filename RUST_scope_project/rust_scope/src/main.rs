@@ -1003,7 +1003,7 @@ fn save_viewport_jpg(
             .ok_or("Could not convert captured image")?;
 
     let filename = format!(
-        "Rust_scope_{}.jpg",
+        "rust_scope_{}.jpg",
         Local::now().format("%Y%m%d_%H%M%S")
     );
     let directory = std::path::Path::new(destination_directory.trim());
