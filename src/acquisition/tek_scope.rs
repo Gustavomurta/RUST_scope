@@ -419,7 +419,7 @@ impl TekScope {
             if self.setup_cache.is_none() {
                 self.read_setup()?;
             }
-            let setup = self.setup_cache.expect("setup cache initialized");
+            let setup = self.setup_cache.as_ref().expect("setup cache initialized");
             let (ch1, ch1_scale) = acquire_on_session(
                 &mut self.tmc, Channel::Ch1, setup.timebase_s_div,
                 setup.ch1_volts_per_div, setup.ch1_position_div,
@@ -452,7 +452,7 @@ impl TekScope {
         if self.setup_cache.is_none() {
             self.read_setup()?;
         }
-        let setup = self.setup_cache.expect("setup cache initialized");
+        let setup = self.setup_cache.as_ref().expect("setup cache initialized");
         let (volts_per_div, position_div, cached_scale) = match channel {
             Channel::Ch1 => (setup.ch1_volts_per_div, setup.ch1_position_div, self.ch1_scale_cache.clone()),
             Channel::Ch2 => (setup.ch2_volts_per_div, setup.ch2_position_div, self.ch2_scale_cache.clone()),
