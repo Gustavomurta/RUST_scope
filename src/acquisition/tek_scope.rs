@@ -252,6 +252,52 @@ impl TekScope {
         Ok(Self { tmc })
     }
 
+    /// Set a channel's vertical scale and verify it by reading the instrument back.
+    pub fn set_channel_scale(&mut self, channel: Channel, volts_per_division: f64) -> Result<(), TekError> {
+        if !volts_per_division.is_finite() || volts_per_division <= 0.0 {
+            return Err(TekError::Parse(format!("invalid vertical scale: {volts_per_division}")));
+        }
+        let name = channel.scpi_name();
+        self.tmc.send_scpi(&format!("{name}:SCALE {volts_per_division:.6E}"))?;
+        let actual = parse_scpi_number(&self.tmc.query(&format!("{name}:SCALE?"))?, &format!("{name}:SCALE?"))?;
+        let tolerance = (volts_per_division.abs() * 0.001).max(1.0e-6);
+        if (actual - volts_per_division).abs() > tolerance {
+            return Err(TekError::Protocol(format!(
+                "{name}:SCALE was not applied: requested {volts_per_division:.6}, instrument reports {actual:.6}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Set a channel's vertical position and verify it by reading the instrument back.
+    pub fn set_channel_position(&mut self, channel: Channel, position_div: f64) -> Result<(), TekError> {
+        if !position_div.is_finite() || !(-4.0..=4.0).contains(&position_div) {
+            return Err(TekError::Parse(format!("invalid vertical position: {position_div}")));
+        }
+        let name = channel.scpi_name();
+        self.tmc.send_scpi(&format!("{name}:POSITION {position_div:.6E}"))?;
+        let response = self.tmc.query(&format!("{name}:POSITION?"))?;
+        let text = String::from_utf8_lossy(&response);
+        let actual = text.trim().parse::<f64>().map_err(|error| {
+            TekError::Parse(format!("{name}:POSITION? returned {:?}: {error}", text.trim()))
+        })?;
+        // The TBS1062 reports POSITION with finite step resolution; allow half-step rounding.
+        if !actual.is_finite() || (actual - position_div).abs() > 0.025 {
+            return Err(TekError::Protocol(format!(
+                "{name}:POSITION was not applied: requested {position_div:.3}, instrument reports {actual:.3}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Set the TBS1062 horizontal timebase in seconds per division.
+    pub fn set_timebase(&mut self, seconds_per_division: f64) -> Result<(), TekError> {
+        if !seconds_per_division.is_finite() || seconds_per_division <= 0.0 {
+            return Err(TekError::Parse(format!("invalid timebase: {seconds_per_division}")));
+        }
+        self.tmc.send_scpi(&format!("HORIZONTAL:MAIN:SCALE {seconds_per_division:.9E}"))
+    }
+
     /// Read the current front-panel setup without acquiring waveform data.
     /// Called as soon as the user enables the physical Tektronix source.
     pub fn read_setup(&mut self) -> Result<ScopeSetup, TekError> {
