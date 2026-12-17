@@ -111,6 +111,7 @@ struct OscilloscopeApp {
     drag_cursor: Option<u8>,
     dark_mode: bool,
     tek_mode: bool,
+    tek_autostart_pending: bool,
     tek_channel: acquisition::tek_scope::Channel,
     tek_both_channels: bool,
     tek_rx: Option<Receiver<Result<Vec<acquisition::tek_scope::Waveform>, String>>>,
@@ -171,6 +172,7 @@ impl Default for OscilloscopeApp {
             drag_cursor: None,
             dark_mode: false,
             tek_mode: false,
+            tek_autostart_pending: false,
             tek_channel: acquisition::tek_scope::Channel::Ch1,
             tek_both_channels: true,
             tek_rx: None,
@@ -281,14 +283,26 @@ impl eframe::App for OscilloscopeApp {
                     setup.ch2_volts_per_div, setup.ch2_position_div,
                 );
                 self.tek_setup_rx = None;
+                if self.tek_autostart_pending {
+                    self.tek_autostart_pending = false;
+                    self.start_tek_worker(true);
+                }
             }
             Some(Ok(Err(error))) => {
                 self.acquisition_status = format!("Tektronix setup query failed: {error}");
                 self.tek_setup_rx = None;
+                if self.tek_autostart_pending {
+                    self.tek_autostart_pending = false;
+                    self.start_tek_worker(true);
+                }
             }
             Some(Err(TryRecvError::Disconnected)) => {
                 self.acquisition_status = "Tektronix setup query worker disconnected".into();
                 self.tek_setup_rx = None;
+                if self.tek_autostart_pending {
+                    self.tek_autostart_pending = false;
+                    self.start_tek_worker(true);
+                }
             }
             Some(Err(TryRecvError::Empty)) | None => {}
         }
@@ -464,24 +478,30 @@ impl eframe::App for OscilloscopeApp {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.heading("ACQUISITION SOURCE");
                 ui.separator();
-                let tek_mode_changed = ui.checkbox(&mut self.tek_mode, "Use Tektronix TBS1062").changed();
-                if tek_mode_changed && self.tek_mode {
-                    self.start_tek_setup_refresh();
-                }
-                if self.tek_mode {
-                    ui.horizontal(|ui| {
-                        ui.label("Physical input (single-channel mode):");
-                        egui::ComboBox::from_id_salt("tek_channel")
-                            .selected_text(match self.tek_channel { acquisition::tek_scope::Channel::Ch1 => "CH1", acquisition::tek_scope::Channel::Ch2 => "CH2" })
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut self.tek_channel, acquisition::tek_scope::Channel::Ch1, "CH1");
-                                ui.selectable_value(&mut self.tek_channel, acquisition::tek_scope::Channel::Ch2, "CH2");
-                            });
-                    });
-                    ui.checkbox(&mut self.tek_both_channels, "Acquire CH1 + CH2 (sequential)");
-                    let tek_controls_ready = !self.tek_acquiring && self.tek_setup_rx.is_none();
-                    if ui.add_enabled(tek_controls_ready, egui::Button::new(if self.tek_acquiring { "ACQUIRING..." } else if self.tek_setup_rx.is_some() { "READING SETUP..." } else { "ACQUIRE ONCE FROM TBS1062" })).clicked() {
-                        self.start_tek_worker(false);
+                let mut selected_source = if self.tek_mode { 0_u8 } else { 1_u8 };
+                let source_changed = ui.radio_value(&mut selected_source, 0, "Use Tektronix TBS1062").changed()
+                    | ui.radio_value(&mut selected_source, 1, "Simulation").changed();
+                if source_changed {
+                    let use_tek = selected_source == 0;
+                    if use_tek != self.tek_mode {
+                        self.tek_mode = use_tek;
+                        if use_tek {
+                            self.ch1_enabled = true;
+                            self.ch2_enabled = true;
+                            self.tek_both_channels = true;
+                            self.tek_autostart_pending = true;
+                            if self.tek_acquiring {
+                                if let Some(flag) = &self.tek_continue { flag.store(false, Ordering::Relaxed); }
+                                self.acquisition_status = "Waiting for the previous USB acquisition to stop...".into();
+                            } else {
+                                self.start_tek_setup_refresh();
+                            }
+                        } else {
+                            self.tek_autostart_pending = false;
+                            if let Some(flag) = &self.tek_continue { flag.store(false, Ordering::Relaxed); }
+                            self.run_state = RunState::Running;
+                            self.acquisition_status = "Simulation selected".into();
+                        }
                     }
                 }
                 ui.weak(&self.acquisition_status);
@@ -498,11 +518,7 @@ impl eframe::App for OscilloscopeApp {
                     .text("V/div"));
                 ui.add(egui::Slider::new(&mut self.ch1_offset_v, -10.0..=10.0)
                     .text("Position (V)"));
-                ui.add(egui::Slider::new(&mut self.ch1_amplitude_v, 0.1..=8.0)
-                    .text("Amplitude (V)"));
-                ui.add(egui::Slider::new(&mut self.ch1_frequency_hz, 10.0..=10_000.0)
-                    .logarithmic(true)
-                    .text("Frequency (Hz)"));
+                
 
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
@@ -514,22 +530,47 @@ impl eframe::App for OscilloscopeApp {
                     .text("V/div"));
                 ui.add(egui::Slider::new(&mut self.ch2_offset_v, -10.0..=10.0)
                     .text("Position (V)"));
-                ui.add(egui::Slider::new(&mut self.ch2_amplitude_v, 0.1..=8.0)
-                    .text("Amplitude (V)"));
-                ui.add(egui::Slider::new(&mut self.ch2_frequency_hz, 10.0..=10_000.0)
-                    .logarithmic(true)
-                    .text("Frequency (Hz)"));
+                
+
+                if !self.tek_mode {
+                    ui.add_space(16.0);
+                    ui.heading("SIMULATION");
+                    ui.separator();
+                    ui.colored_label(CH1_COLOR, "CH1");
+                    ui.add(egui::Slider::new(&mut self.ch1_amplitude_v, 0.1..=8.0).text("Amplitude (V)"));
+                    ui.add(egui::Slider::new(&mut self.ch1_frequency_hz, 10.0..=10_000.0).logarithmic(true).text("Frequency (Hz)"));
+                    ui.add_space(8.0);
+                    ui.colored_label(CH2_COLOR, "CH2");
+                    ui.add(egui::Slider::new(&mut self.ch2_amplitude_v, 0.1..=8.0).text("Amplitude (V)"));
+                    ui.add(egui::Slider::new(&mut self.ch2_frequency_hz, 10.0..=10_000.0).logarithmic(true).text("Frequency (Hz)"));
+                }
 
                 ui.add_space(16.0);
                 ui.heading("TIMEBASE");
                 ui.separator();
+                const TIMEBASE_OPTIONS_S: &[f32] = &[
+                    5e-9, 10e-9, 25e-9, 50e-9, 100e-9, 250e-9, 500e-9,
+                    1e-6, 2.5e-6, 5e-6, 10e-6, 25e-6, 50e-6, 100e-6, 250e-6, 500e-6,
+                    1e-3, 2.5e-3, 5e-3, 10e-3, 25e-3, 50e-3, 100e-3, 250e-3, 500e-3,
+                    1.0, 2.5, 5.0, 10.0, 25.0, 50.0,
+                ];
                 if self.tek_mode {
-                    ui.label(format!("{:.6} ms/div (from TBS1062)", self.timebase_ms_div));
-                    ui.weak("Change the horizontal scale on the oscilloscope.");
+                    let value_s = self.timebase_ms_div / 1000.0;
+                    ui.label(format!("{} /div (from TBS1062)", format_timebase(value_s)));
+                    ui.weak("The physical timebase is read from the oscilloscope.");
                 } else {
-                    ui.add(egui::Slider::new(&mut self.timebase_ms_div, 0.01..=100.0)
-                        .logarithmic(true)
-                        .text("ms/div"));
+                    let mut selected = TIMEBASE_OPTIONS_S.iter().enumerate()
+                        .min_by(|(_, a), (_, b)| (*a - self.timebase_ms_div / 1000.0).abs()
+                            .total_cmp(&(*b - self.timebase_ms_div / 1000.0).abs()))
+                        .map(|(i, _)| i).unwrap_or(16);
+                    egui::ComboBox::from_id_salt("simulation_timebase")
+                        .selected_text(format!("{} /div", format_timebase(TIMEBASE_OPTIONS_S[selected])))
+                        .show_ui(ui, |ui| {
+                            for (index, seconds) in TIMEBASE_OPTIONS_S.iter().enumerate() {
+                                ui.selectable_value(&mut selected, index, format!("{} /div", format_timebase(*seconds)));
+                            }
+                        });
+                    self.timebase_ms_div = TIMEBASE_OPTIONS_S[selected] * 1000.0;
                 }
 
                 ui.add_space(16.0);
@@ -1285,6 +1326,20 @@ impl eframe::App for OscilloscopeApp {
 
 // Saves the complete oscilloscope window as a JPEG in the directory
 // specified by the user.
+fn format_timebase(seconds: f32) -> String {
+    if seconds < 1.0e-6 {
+        format!("{:.0} ns", seconds * 1.0e9)
+    } else if seconds < 1.0e-3 {
+        let us = seconds * 1.0e6;
+        if (us.fract()).abs() < 0.001 { format!("{:.0} us", us) } else { format!("{:.1} us", us) }
+    } else if seconds < 1.0 {
+        let ms = seconds * 1.0e3;
+        if (ms.fract()).abs() < 0.001 { format!("{:.0} ms", ms) } else { format!("{:.1} ms", ms) }
+    } else {
+        if (seconds.fract()).abs() < 0.001 { format!("{:.0} s", seconds) } else { format!("{:.1} s", seconds) }
+    }
+}
+
 fn save_viewport_jpg(
     image: &egui::ColorImage,
     destination_directory: &str,
