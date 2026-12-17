@@ -560,7 +560,7 @@ mod tests {
 
     #[test]
     fn parses_ieee_block() {
-        let b = b"#42500abcde";
+        let b = b"#15abcde";
         assert_eq!(parse_ieee_block(b).unwrap(), b"abcde");
     }
 }
