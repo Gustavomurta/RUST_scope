@@ -358,17 +358,11 @@ impl eframe::App for OscilloscopeApp {
                         acquisition::tek_scope::Channel::Ch1 => {
                             self.ch1_samples = wave.samples_v;
                             self.ch1_sample_rate_hz = sample_rate;
-                            self.ch1_volts_div = wave.volts_per_div as f32;
-                            // POSITION is expressed in divisions above/below the center.
-                            // The renderer receives the equivalent offset in volts.
-                            self.ch1_offset_v = (wave.position_div * wave.volts_per_div) as f32;
                             self.ch1_enabled = true;
                         }
                         acquisition::tek_scope::Channel::Ch2 => {
                             self.ch2_samples = wave.samples_v;
                             self.ch2_sample_rate_hz = sample_rate;
-                            self.ch2_volts_div = wave.volts_per_div as f32;
-                            self.ch2_offset_v = (wave.position_div * wave.volts_per_div) as f32;
                             self.ch2_enabled = true;
                         }
                     }
