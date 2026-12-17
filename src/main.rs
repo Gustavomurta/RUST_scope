@@ -1,7 +1,7 @@
 mod acquisition;
 
 use std::time::{Duration, Instant};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use std::thread;
 
@@ -118,6 +118,7 @@ struct OscilloscopeApp {
     tek_setup_rx: Option<Receiver<Result<acquisition::tek_scope::ScopeSetup, String>>>,
     tek_acquiring: bool,
     tek_continue: Option<Arc<AtomicBool>>,
+    tek_control_tx: Option<Sender<f64>>,
     ch1_sample_rate_hz: f32,
     ch2_sample_rate_hz: f32,
     record_duration_s: f32,
@@ -179,6 +180,7 @@ impl Default for OscilloscopeApp {
             tek_setup_rx: None,
             tek_acquiring: false,
             tek_continue: None,
+            tek_control_tx: None,
             ch1_sample_rate_hz: SIM_SAMPLE_RATE_HZ,
             ch2_sample_rate_hz: SIM_SAMPLE_RATE_HZ,
             record_duration_s: CAPTURE_DURATION_S,
@@ -223,6 +225,7 @@ impl OscilloscopeApp {
         // A one-record buffer prevents acquisition from building an unbounded
         // backlog when the UI redraw rate is slower than the instrument.
         let (tx, rx) = mpsc::sync_channel(1);
+        let (control_tx, control_rx) = mpsc::channel::<f64>();
         let keep_running = Arc::new(AtomicBool::new(true));
         let worker_flag = Arc::clone(&keep_running);
         let selected_channel = self.tek_channel;
@@ -237,6 +240,12 @@ impl OscilloscopeApp {
             };
             loop {
                 if !worker_flag.load(Ordering::Relaxed) { break; }
+                while let Ok(seconds_per_division) = control_rx.try_recv() {
+                    if let Err(error) = scope.set_timebase(seconds_per_division) {
+                        let _ = tx.send(Err(format!("TIMEBASE command failed: {error}")));
+                        return;
+                    }
+                }
                 let records = if both_channels {
                     scope.acquire_pair()
                 } else {
@@ -254,6 +263,7 @@ impl OscilloscopeApp {
         });
         self.tek_rx = Some(rx);
         self.tek_continue = Some(keep_running);
+        self.tek_control_tx = Some(control_tx);
         self.tek_acquiring = true;
         self.run_state = if continuous { RunState::Running } else { RunState::Single };
         self.acquisition_status = if continuous {
@@ -365,6 +375,7 @@ impl eframe::App for OscilloscopeApp {
             Some(Err(TryRecvError::Disconnected)) => {
                 self.tek_rx = None;
                 self.tek_continue = None;
+                self.tek_control_tx = None;
                 self.tek_acquiring = false;
                 if self.tek_mode && self.tek_autostart_pending {
                     self.start_tek_setup_refresh();
@@ -557,9 +568,34 @@ impl eframe::App for OscilloscopeApp {
                     1.0, 2.5, 5.0, 10.0, 25.0, 50.0,
                 ];
                 if self.tek_mode {
-                    let value_s = self.timebase_ms_div / 1000.0;
-                    ui.label(format!("{} /div (from TBS1062)", format_timebase(value_s)));
-                    ui.weak("The physical timebase is read from the oscilloscope.");
+                    let mut selected = TIMEBASE_OPTIONS_S.iter().enumerate()
+                        .min_by(|(_, a), (_, b)| (*a - self.timebase_ms_div / 1000.0).abs()
+                            .total_cmp(&(*b - self.timebase_ms_div / 1000.0).abs()))
+                        .map(|(i, _)| i).unwrap_or(16);
+                    let previous = selected;
+                    egui::ComboBox::from_id_salt("tek_timebase")
+                        .selected_text(format!("{} /div", format_timebase(TIMEBASE_OPTIONS_S[selected])))
+                        .show_ui(ui, |ui| {
+                            for (index, seconds) in TIMEBASE_OPTIONS_S.iter().enumerate() {
+                                ui.selectable_value(&mut selected, index, format!("{} /div", format_timebase(*seconds)));
+                            }
+                        });
+                    if selected != previous {
+                        let requested = TIMEBASE_OPTIONS_S[selected] as f64;
+                        match &self.tek_control_tx {
+                            Some(control) => {
+                                if control.send(requested).is_ok() {
+                                    self.acquisition_status = format!("Setting TBS1062 TIMEBASE to {} /div...", format_timebase(requested as f32));
+                                } else {
+                                    self.acquisition_status = "TIMEBASE command queue is unavailable; press RUN to reconnect.".into();
+                                }
+                            }
+                            None => {
+                                self.acquisition_status = "TBS1062 is stopped. Press RUN before changing the physical TIMEBASE.".into();
+                            }
+                        }
+                    }
+                    ui.weak("Changes the TBS1062 front-panel timebase via USBTMC/SCPI.");
                 } else {
                     let mut selected = TIMEBASE_OPTIONS_S.iter().enumerate()
                         .min_by(|(_, a), (_, b)| (*a - self.timebase_ms_div / 1000.0).abs()
