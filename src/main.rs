@@ -550,10 +550,10 @@ impl eframe::App for OscilloscopeApp {
                         .min_by(|(_, a), (_, b)| (*a - self.ch1_volts_div).abs().total_cmp(&(*b - self.ch1_volts_div).abs()))
                         .map(|(i, _)| i).unwrap_or(7);
                     egui::ComboBox::from_id_salt("tek_ch1_scale")
-                        .selected_text(format!("{:.3} V/div", self.ch1_volts_div))
+                        .selected_text(format!("{}/div", format_voltage_div(self.ch1_volts_div)))
                         .show_ui(ui, |ui| {
                             for (index, value) in VERTICAL_SCALE_OPTIONS.iter().enumerate() {
-                                ui.selectable_value(&mut scale_index, index, format!("{} V/div", format_voltage_div(*value)));
+                                ui.selectable_value(&mut scale_index, index, format!("{}/div", format_voltage_div(*value)));
                             }
                         });
                     if (VERTICAL_SCALE_OPTIONS[scale_index] - self.ch1_volts_div).abs() > 0.000001 {
@@ -584,7 +584,7 @@ impl eframe::App for OscilloscopeApp {
                         .min_by(|(_, a), (_, b)| (*a - self.ch2_volts_div).abs().total_cmp(&(*b - self.ch2_volts_div).abs()))
                         .map(|(i, _)| i).unwrap_or(7);
                     egui::ComboBox::from_id_salt("tek_ch2_scale")
-                        .selected_text(format!("{:.3} V/div", self.ch2_volts_div))
+                        .selected_text(format!("{}/div", format_voltage_div(self.ch2_volts_div)))
                         .show_ui(ui, |ui| {
                             for (index, value) in VERTICAL_SCALE_OPTIONS.iter().enumerate() {
                                 ui.selectable_value(&mut scale_index, index, format!("{} V/div", format_voltage_div(*value)));
@@ -1429,7 +1429,7 @@ impl eframe::App for OscilloscopeApp {
 // Saves the complete oscilloscope window as a JPEG in the directory
 // specified by the user.
 fn format_voltage_div(value: f32) -> String {
-    if value < 1.0 { format!("{:.0} m", value * 1000.0) } else { format!("{value:.0}") }
+    if value < 1.0 { format!("{:.0} mV", value * 1000.0) } else { format!("{value:.0} V") }
 }
 
 fn format_timebase(seconds: f32) -> String {
