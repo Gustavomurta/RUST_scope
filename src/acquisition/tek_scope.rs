@@ -252,6 +252,22 @@ impl TekScope {
         Ok(Self { tmc })
     }
 
+    /// Set a channel's vertical scale in volts per division.
+    pub fn set_channel_scale(&mut self, channel: Channel, volts_per_division: f64) -> Result<(), TekError> {
+        if !volts_per_division.is_finite() || volts_per_division <= 0.0 {
+            return Err(TekError::Parse(format!("invalid vertical scale: {volts_per_division}")));
+        }
+        self.tmc.send_scpi(&format!("{}:SCALE {volts_per_division:.9E}", channel.scpi_name()))
+    }
+
+    /// Set a channel's vertical position in divisions from the screen center.
+    pub fn set_channel_position(&mut self, channel: Channel, position_div: f64) -> Result<(), TekError> {
+        if !position_div.is_finite() || !(-4.0..=4.0).contains(&position_div) {
+            return Err(TekError::Parse(format!("invalid vertical position: {position_div}")));
+        }
+        self.tmc.send_scpi(&format!("{}:POSITION {position_div:.6}", channel.scpi_name()))
+    }
+
     /// Set the TBS1062 horizontal timebase in seconds per division.
     pub fn set_timebase(&mut self, seconds_per_division: f64) -> Result<(), TekError> {
         if !seconds_per_division.is_finite() || seconds_per_division <= 0.0 {
