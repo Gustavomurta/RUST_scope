@@ -5,6 +5,7 @@ Project created and developed by me.
 
 RUST Programming - developed by ChatGPT.
 
+For now, it only works on Windows.
 
 <h2>RUST Scope - dark mode</h2>
 
