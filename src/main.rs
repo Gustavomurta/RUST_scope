@@ -366,7 +366,9 @@ impl eframe::App for OscilloscopeApp {
                 self.tek_rx = None;
                 self.tek_continue = None;
                 self.tek_acquiring = false;
-                if self.run_state == RunState::Running && self.tek_mode {
+                if self.tek_mode && self.tek_autostart_pending {
+                    self.start_tek_setup_refresh();
+                } else if self.run_state == RunState::Running && self.tek_mode {
                     self.run_state = RunState::Stopped;
                 }
             }
