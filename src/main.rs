@@ -14,7 +14,7 @@ const CH1_COLOR: Color32 = Color32::from_rgb(210, 150, 0); // yellow, tuned for 
 const CH2_COLOR: Color32 = Color32::from_rgb(0, 125, 190); // blue/cyan, tuned for a light background
 
 const PROGRAM_NAME: &str = "RUST_Scope";
-const PROGRAM_VERSION: &str = "1.5.5";
+const PROGRAM_VERSION: &str = "1.5.6";
 
 // Simulated acquisition: keeps a full 1-second record per channel.
 const SIM_SAMPLE_RATE_HZ: f32 = 200_000.0;
@@ -192,6 +192,10 @@ impl OscilloscopeApp {
             self.acquisition_status = "Setup refresh deferred: acquisition is active".into();
             return;
         }
+        if self.tek_setup_rx.is_some() {
+            self.acquisition_status = "Tektronix setup refresh is already in progress".into();
+            return;
+        }
         let (tx, rx) = mpsc::sync_channel(1);
         thread::spawn(move || {
             let result = acquisition::tek_scope::TekScope::connect()
@@ -208,6 +212,10 @@ impl OscilloscopeApp {
     fn start_tek_worker(&mut self, continuous: bool) {
         if self.tek_acquiring {
             self.acquisition_status = "A USB acquisition is already active; press STOP first".into();
+            return;
+        }
+        if self.tek_setup_rx.is_some() {
+            self.acquisition_status = "Please wait: reading the TBS1062 front-panel setup".into();
             return;
         }
         // A one-record buffer prevents acquisition from building an unbounded
@@ -403,7 +411,8 @@ impl eframe::App for OscilloscopeApp {
                     ui.heading(format!("{}  v{}", PROGRAM_NAME, PROGRAM_VERSION));
                     ui.separator();
 
-                    if ui.button("RUN").clicked() {
+                    let tek_setup_pending = self.tek_mode && self.tek_setup_rx.is_some();
+                    if ui.add_enabled(!tek_setup_pending, egui::Button::new("RUN")).clicked() {
                         self.started_at = Instant::now();
                         if self.tek_mode {
                             self.start_tek_worker(true);
@@ -416,7 +425,7 @@ impl eframe::App for OscilloscopeApp {
                         if let Some(flag) = &self.tek_continue { flag.store(false, Ordering::Relaxed); }
                         self.acquisition_status = if self.tek_acquiring { "Stopping after current USB transfer...".into() } else { "Acquisition stopped".into() };
                     }
-                    if ui.button("SINGLE").clicked() {
+                    if ui.add_enabled(!tek_setup_pending, egui::Button::new("SINGLE")).clicked() {
                         self.started_at = Instant::now();
                         if self.tek_mode {
                             self.start_tek_worker(false);
@@ -470,7 +479,8 @@ impl eframe::App for OscilloscopeApp {
                             });
                     });
                     ui.checkbox(&mut self.tek_both_channels, "Acquire CH1 + CH2 (sequential)");
-                    if ui.add_enabled(!self.tek_acquiring, egui::Button::new(if self.tek_acquiring { "ACQUIRING..." } else { "ACQUIRE ONCE FROM TBS1062" })).clicked() {
+                    let tek_controls_ready = !self.tek_acquiring && self.tek_setup_rx.is_none();
+                    if ui.add_enabled(tek_controls_ready, egui::Button::new(if self.tek_acquiring { "ACQUIRING..." } else if self.tek_setup_rx.is_some() { "READING SETUP..." } else { "ACQUIRE ONCE FROM TBS1062" })).clicked() {
                         self.start_tek_worker(false);
                     }
                 }
