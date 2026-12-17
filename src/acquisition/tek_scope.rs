@@ -281,7 +281,8 @@ impl TekScope {
         let actual = text.trim().parse::<f64>().map_err(|error| {
             TekError::Parse(format!("{name}:POSITION? returned {:?}: {error}", text.trim()))
         })?;
-        if !actual.is_finite() || (actual - position_div).abs() > 0.01 {
+        // The TBS1062 reports POSITION with finite step resolution; allow half-step rounding.
+        if !actual.is_finite() || (actual - position_div).abs() > 0.025 {
             return Err(TekError::Protocol(format!(
                 "{name}:POSITION was not applied: requested {position_div:.3}, instrument reports {actual:.3}"
             )));
