@@ -121,6 +121,8 @@ struct OscilloscopeApp {
     tek_autostart_pending: bool,
     tek_channel: acquisition::tek_scope::Channel,
     tek_both_channels: bool,
+    ch1_coupling: String,
+    ch2_coupling: String,
     tek_rx: Option<Receiver<Result<Vec<acquisition::tek_scope::Waveform>, String>>>,
     tek_setup_rx: Option<Receiver<Result<acquisition::tek_scope::ScopeSetup, String>>>,
     tek_acquiring: bool,
@@ -184,6 +186,8 @@ impl Default for OscilloscopeApp {
             tek_autostart_pending: false,
             tek_channel: acquisition::tek_scope::Channel::Ch1,
             tek_both_channels: true,
+            ch1_coupling: String::from("Unknown"),
+            ch2_coupling: String::from("Unknown"),
             tek_rx: None,
             tek_setup_rx: None,
             tek_acquiring: false,
@@ -304,10 +308,12 @@ impl eframe::App for OscilloscopeApp {
                 self.ch1_offset_v = (setup.ch1_position_div * setup.ch1_volts_per_div) as f32;
                 self.ch2_volts_div = setup.ch2_volts_per_div as f32;
                 self.ch2_offset_v = (setup.ch2_position_div * setup.ch2_volts_per_div) as f32;
+                self.ch1_coupling = setup.ch1_coupling.clone();
+                self.ch2_coupling = setup.ch2_coupling.clone();
                 self.acquisition_status = format!(
-                    "TBS1062 setup updated: TIMEBASE {:.6} s/div | CH1 {:.4} V/div POS {:+.3} div | CH2 {:.4} V/div POS {:+.3} div",
-                    setup.timebase_s_div, setup.ch1_volts_per_div, setup.ch1_position_div,
-                    setup.ch2_volts_per_div, setup.ch2_position_div,
+                    "TBS1062 setup updated: TIMEBASE {:.6} s/div | CH1 {:.4} V/div POS {:+.3} div ({}) | CH2 {:.4} V/div POS {:+.3} div ({})",
+                    setup.timebase_s_div, setup.ch1_volts_per_div, setup.ch1_position_div, setup.ch1_coupling,
+                    setup.ch2_volts_per_div, setup.ch2_position_div, setup.ch2_coupling,
                 );
                 self.tek_setup_rx = None;
                 if self.tek_autostart_pending {
@@ -558,6 +564,13 @@ impl eframe::App for OscilloscopeApp {
                     }
                 }
                 ui.weak(&self.acquisition_status);
+                if self.tek_mode {
+                    let refresh_enabled = !self.tek_acquiring && self.tek_setup_rx.is_none();
+                    if ui.add_enabled(refresh_enabled, egui::Button::new("Refresh setup from scope")).clicked() {
+                        self.start_tek_setup_refresh();
+                    }
+                    ui.weak("Stop acquisition before refreshing. Front-panel changes are not polled during RUN, to preserve acquisition speed.");
+                }
                 ui.add_space(12.0);
                 ui.heading("CHANNELS");
                 ui.separator();
@@ -571,6 +584,7 @@ impl eframe::App for OscilloscopeApp {
                     ui.colored_label(CH1_COLOR, "CH1");
                 });
                 if self.tek_mode {
+                    ui.weak(format!("Coupling: {}", self.ch1_coupling));
                     let mut scale_index = VERTICAL_SCALE_OPTIONS.iter().enumerate()
                         .min_by(|(_, a), (_, b)| (*a - self.ch1_volts_div).abs().total_cmp(&(*b - self.ch1_volts_div).abs()))
                         .map(|(i, _)| i).unwrap_or(7);
@@ -611,6 +625,7 @@ impl eframe::App for OscilloscopeApp {
                     ui.colored_label(CH2_COLOR, "CH2");
                 });
                 if self.tek_mode {
+                    ui.weak(format!("Coupling: {}", self.ch2_coupling));
                     let mut scale_index = VERTICAL_SCALE_OPTIONS.iter().enumerate()
                         .min_by(|(_, a), (_, b)| (*a - self.ch2_volts_div).abs().total_cmp(&(*b - self.ch2_volts_div).abs()))
                         .map(|(i, _)| i).unwrap_or(7);
@@ -1436,10 +1451,11 @@ impl eframe::App for OscilloscopeApp {
                         if self.ch2_volts_div > 0.0 { self.ch2_offset_v / self.ch2_volts_div } else { 0.0 },
                     );
                     let line2 = format!(
-                        "POINTS: CH1 {}  CH2 {}   |   SAMPLE RATE: CH1 {:.3} MS/s  CH2 {:.3} MS/s   |   ACQUIRED: {}   |   Coupling / probe / trigger: not queried by this version",
+                        "POINTS: CH1 {}  CH2 {}   |   SAMPLE RATE: CH1 {:.3} MS/s  CH2 {:.3} MS/s   |   COUPLING: CH1 {} / CH2 {}   |   ACQUIRED: {}",
                         self.ch1_samples.len(), self.ch2_samples.len(),
                         self.ch1_sample_rate_hz / 1_000_000.0,
                         self.ch2_sample_rate_hz / 1_000_000.0,
+                        self.ch1_coupling, self.ch2_coupling,
                         self.acquisition_time.format("%d/%m/%Y %H:%M:%S"),
                     );
                     let text_color = if self.dark_mode { Color32::from_rgb(225, 229, 235) } else { Color32::from_rgb(45, 50, 57) };
