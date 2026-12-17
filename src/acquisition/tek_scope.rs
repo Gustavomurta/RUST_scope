@@ -252,6 +252,14 @@ impl TekScope {
         Ok(Self { tmc })
     }
 
+    /// Set the TBS1062 horizontal timebase in seconds per division.
+    pub fn set_timebase(&mut self, seconds_per_division: f64) -> Result<(), TekError> {
+        if !seconds_per_division.is_finite() || seconds_per_division <= 0.0 {
+            return Err(TekError::Parse(format!("invalid timebase: {seconds_per_division}")));
+        }
+        self.tmc.send_scpi(&format!("HORIZONTAL:MAIN:SCALE {seconds_per_division:.9E}"))
+    }
+
     /// Read the current front-panel setup without acquiring waveform data.
     /// Called as soon as the user enables the physical Tektronix source.
     pub fn read_setup(&mut self) -> Result<ScopeSetup, TekError> {
