@@ -182,7 +182,7 @@ fn open_tmc() -> Result<Tmc, TekError> {
     Ok(Tmc { reader, writer, tag: 0 })
 }
 
-fn parse_channel_settings(bytes: &[u8]) -> Result<(f64, f64), TekError> {
+fn parse_channel_settings(bytes: &[u8]) -> Result<(f64, f64, String), TekError> {
     let text = String::from_utf8_lossy(bytes);
     let trimmed = text.trim();
 
@@ -191,11 +191,11 @@ fn parse_channel_settings(bytes: &[u8]) -> Result<(f64, f64), TekError> {
     // COUPLING;BANDWIDTH;INVERT;YUNIT.
     // Example: 1.0E1;1.0E1;5.0E0;2.0E0;DC;OFF;OFF;"V"
     let fields: Vec<&str> = trimmed.split(';').map(str::trim).collect();
-    let (scale, position) = if fields.len() >= 4
+    let (scale, position, coupling) = if fields.len() >= 5
         && fields[2].parse::<f64>().is_ok()
         && fields[3].parse::<f64>().is_ok()
     {
-        (fields[2].parse::<f64>().unwrap(), fields[3].parse::<f64>().unwrap())
+        (fields[2].parse::<f64>().unwrap(), fields[3].parse::<f64>().unwrap(), fields[4].trim_matches('\"').to_ascii_uppercase())
     } else {
         // Compatibility with VERBOSE responses, which include
         // the SCALE and POSITION field names.
@@ -213,13 +213,23 @@ fn parse_channel_settings(bytes: &[u8]) -> Result<(f64, f64), TekError> {
             token.parse::<f64>()
                 .map_err(|e| TekError::Parse(format!("{key}: {e}; response: {trimmed}")))
         };
-        (get("SCALE")?, get("POSITION")?)
+        let coupling_at = upper.find("COUPLING")
+            .ok_or_else(|| TekError::Parse(format!("CHx? response is missing COUPLING: {trimmed}")))?
+            + "COUPLING".len();
+        let coupling_tail = trimmed[coupling_at..].trim_start();
+        let coupling_tail = coupling_tail.strip_prefix('=').unwrap_or(coupling_tail).trim_start();
+        let coupling = coupling_tail.trim_matches(';').trim_matches('\"').split_whitespace().next()
+            .unwrap_or("").to_ascii_uppercase();
+        (get("SCALE")?, get("POSITION")?, coupling)
     };
 
     if !scale.is_finite() || scale <= 0.0 || !position.is_finite() {
         return Err(TekError::Parse(format!("invalid SCALE/POSITION: {trimmed}")));
     }
-    Ok((scale, position))
+    if !matches!(coupling.as_str(), "AC" | "DC" | "GND") {
+        return Err(TekError::Parse(format!("invalid COUPLING value {coupling:?}: {trimmed}")));
+    }
+    Ok((scale, position, coupling))
 }
 
 fn parse_scpi_number(bytes: &[u8], command: &str) -> Result<f64, TekError> {
@@ -287,6 +297,8 @@ pub struct ScopeSetup {
     pub ch1_position_div: f64,
     pub ch2_volts_per_div: f64,
     pub ch2_position_div: f64,
+    pub ch1_coupling: String,
+    pub ch2_coupling: String,
 }
 
 pub struct TekScope {
@@ -379,9 +391,9 @@ impl TekScope {
             &self.tmc.query("HORIZONTAL:MAIN:SCALE?")?,
             "HORIZONTAL:MAIN:SCALE?",
         )?;
-        let (ch1_volts_per_div, ch1_position_div) =
+        let (ch1_volts_per_div, ch1_position_div, ch1_coupling) =
             parse_channel_settings(&self.tmc.query("CH1?")?)?;
-        let (ch2_volts_per_div, ch2_position_div) =
+        let (ch2_volts_per_div, ch2_position_div, ch2_coupling) =
             parse_channel_settings(&self.tmc.query("CH2?")?)?;
         let setup = ScopeSetup {
             timebase_s_div,
@@ -389,6 +401,8 @@ impl TekScope {
             ch1_position_div,
             ch2_volts_per_div,
             ch2_position_div,
+            ch1_coupling,
+            ch2_coupling,
         };
         self.setup_cache = Some(setup);
         self.ch1_scale_cache = None;
@@ -530,18 +544,20 @@ mod tests {
 
     #[test]
     fn parses_channel_scale_and_position_verbose() {
-        let (scale, position) = parse_channel_settings(b"CH1:SCALE 2.0E0;POSITION 1.5E0;COUPLING DC").unwrap();
+        let (scale, position, coupling) = parse_channel_settings(b"CH1:SCALE 2.0E0;POSITION 1.5E0;COUPLING DC").unwrap();
         assert!((scale - 2.0).abs() < 1e-12);
         assert!((position - 1.5).abs() < 1e-12);
+        assert_eq!(coupling, "DC");
     }
 
     #[test]
     fn parses_channel_query_compact_response() {
-        let (scale, position) = parse_channel_settings(
-            b"1.0E1;1.0E1;5.0E0;2.0E0;DC;OFF;OFF;\"V\""
+        let (scale, position, coupling) = parse_channel_settings(
+            b"1.0E1;1.0E1;5.0E0;2.0E0;AC;OFF;OFF;\"V\""
         ).unwrap();
         assert!((scale - 5.0).abs() < 1e-12);
         assert!((position - 2.0).abs() < 1e-12);
+        assert_eq!(coupling, "AC");
     }
 
     #[test]
