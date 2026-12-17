@@ -404,7 +404,7 @@ impl TekScope {
             ch1_coupling,
             ch2_coupling,
         };
-        self.setup_cache = Some(setup);
+        self.setup_cache = Some(setup.clone());
         self.ch1_scale_cache = None;
         self.ch2_scale_cache = None;
         Ok(setup)
