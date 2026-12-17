@@ -608,10 +608,20 @@ impl eframe::App for OscilloscopeApp {
                         }
                     }
                     let mut position = if self.ch1_volts_div > 0.0 { self.ch1_offset_v / self.ch1_volts_div } else { 0.0 };
-                    if ui.add(egui::Slider::new(&mut position, -4.0..=4.0).text("Position (div)")).changed() {
+                    let position_response = ui.add(egui::Slider::new(&mut position, -4.0..=4.0).text("Position (div)"));
+                    if position_response.changed() {
+                        // Keep the trace responsive locally while the slider is moving.
                         self.ch1_offset_v = position * self.ch1_volts_div;
+                    }
+                    // Send one SCPI update after the drag ends, not one per UI frame.
+                    // Keyboard/accessibility changes are sent immediately.
+                    if position_response.drag_stopped() || (position_response.changed() && !position_response.dragged()) {
                         if let Some(control) = &self.tek_control_tx {
-                            let _ = control.send(TekControlCommand::ChannelPosition(acquisition::tek_scope::Channel::Ch1, position as f64));
+                            if control.send(TekControlCommand::ChannelPosition(acquisition::tek_scope::Channel::Ch1, position as f64)).is_err() {
+                                self.acquisition_status = "CH1 POSITION command queue is unavailable; press RUN to reconnect.".into();
+                            }
+                        } else {
+                            self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into();
                         }
                     }
                 } else {
@@ -649,10 +659,20 @@ impl eframe::App for OscilloscopeApp {
                         }
                     }
                     let mut position = if self.ch2_volts_div > 0.0 { self.ch2_offset_v / self.ch2_volts_div } else { 0.0 };
-                    if ui.add(egui::Slider::new(&mut position, -4.0..=4.0).text("Position (div)")).changed() {
+                    let position_response = ui.add(egui::Slider::new(&mut position, -4.0..=4.0).text("Position (div)"));
+                    if position_response.changed() {
+                        // Keep the trace responsive locally while the slider is moving.
                         self.ch2_offset_v = position * self.ch2_volts_div;
+                    }
+                    // Send one SCPI update after the drag ends, not one per UI frame.
+                    // Keyboard/accessibility changes are sent immediately.
+                    if position_response.drag_stopped() || (position_response.changed() && !position_response.dragged()) {
                         if let Some(control) = &self.tek_control_tx {
-                            let _ = control.send(TekControlCommand::ChannelPosition(acquisition::tek_scope::Channel::Ch2, position as f64));
+                            if control.send(TekControlCommand::ChannelPosition(acquisition::tek_scope::Channel::Ch2, position as f64)).is_err() {
+                                self.acquisition_status = "CH2 POSITION command queue is unavailable; press RUN to reconnect.".into();
+                            }
+                        } else {
+                            self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into();
                         }
                     }
                 } else {
