@@ -130,6 +130,7 @@ struct OscilloscopeApp {
     ch2_sample_rate_hz: f32,
     record_duration_s: f32,
     acquisition_status: String,
+    error_alert: Option<String>,
 }
 
 impl Default for OscilloscopeApp {
@@ -192,6 +193,7 @@ impl Default for OscilloscopeApp {
             ch2_sample_rate_hz: SIM_SAMPLE_RATE_HZ,
             record_duration_s: CAPTURE_DURATION_S,
             acquisition_status: String::from("Simulator ready"),
+            error_alert: None,
         }
     }
 }
@@ -384,6 +386,7 @@ impl eframe::App for OscilloscopeApp {
             }
             Some(Ok(Err(error))) => {
                 self.acquisition_status = format!("Acquisition error: {error}");
+                self.error_alert = Some(error.clone());
                 if let Some(flag) = &self.tek_continue { flag.store(false, Ordering::Relaxed); }
                 self.run_state = RunState::Stopped;
             }
@@ -400,6 +403,28 @@ impl eframe::App for OscilloscopeApp {
             }
             Some(Err(TryRecvError::Empty)) | None => {}
         }
+        if let Some(message) = self.error_alert.clone() {
+            egui::Window::new("TBS1062 / USBTMC ERROR")
+                .collapsible(false)
+                .resizable(true)
+                .default_width(480.0)
+                .show(ctx, |ui| {
+                    ui.colored_label(Color32::from_rgb(220, 70, 70), "The oscilloscope operation failed.");
+                    ui.add_space(6.0);
+                    ui.label(message);
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Close").clicked() {
+                            self.error_alert = None;
+                        }
+                        if ui.button("Copy error").clicked() {
+                            ui.ctx().copy_text(message.clone());
+                        }
+                    });
+                    ui.weak("The acquisition was stopped to protect the USBTMC session. Check the instrument and try RUN again.");
+                });
+        }
+
         ctx.set_visuals(if self.dark_mode {
             egui::Visuals::dark()
         } else {
