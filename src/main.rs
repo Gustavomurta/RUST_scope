@@ -411,7 +411,7 @@ impl eframe::App for OscilloscopeApp {
                 .show(ctx, |ui| {
                     ui.colored_label(Color32::from_rgb(220, 70, 70), "The oscilloscope operation failed.");
                     ui.add_space(6.0);
-                    ui.label(message);
+                    ui.label(message.as_str());
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         if ui.button("Close").clicked() {
