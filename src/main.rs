@@ -559,7 +559,13 @@ impl eframe::App for OscilloscopeApp {
                     if (VERTICAL_SCALE_OPTIONS[scale_index] - self.ch1_volts_div).abs() > 0.000001 {
                         self.ch1_volts_div = VERTICAL_SCALE_OPTIONS[scale_index];
                         if let Some(control) = &self.tek_control_tx {
-                            let _ = control.send(TekControlCommand::ChannelScale(acquisition::tek_scope::Channel::Ch1, self.ch1_volts_div as f64));
+                            if control.send(TekControlCommand::ChannelScale(acquisition::tek_scope::Channel::Ch1, self.ch1_volts_div as f64)).is_err() {
+                                self.acquisition_status = "CH1 VOLTS/DIV command queue is unavailable; press RUN to reconnect.".into();
+                            } else {
+                                self.acquisition_status = "Sending CH1 VOLTS/DIV to TBS1062; waiting for readback...".into();
+                            }
+                        } else {
+                            self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into();
                         }
                     }
                     let mut position = if self.ch1_volts_div > 0.0 { self.ch1_offset_v / self.ch1_volts_div } else { 0.0 };
@@ -587,13 +593,19 @@ impl eframe::App for OscilloscopeApp {
                         .selected_text(format!("{}/div", format_voltage_div(self.ch2_volts_div)))
                         .show_ui(ui, |ui| {
                             for (index, value) in VERTICAL_SCALE_OPTIONS.iter().enumerate() {
-                                ui.selectable_value(&mut scale_index, index, format!("{} V/div", format_voltage_div(*value)));
+                                ui.selectable_value(&mut scale_index, index, format!("{}/div", format_voltage_div(*value)));
                             }
                         });
                     if (VERTICAL_SCALE_OPTIONS[scale_index] - self.ch2_volts_div).abs() > 0.000001 {
                         self.ch2_volts_div = VERTICAL_SCALE_OPTIONS[scale_index];
                         if let Some(control) = &self.tek_control_tx {
-                            let _ = control.send(TekControlCommand::ChannelScale(acquisition::tek_scope::Channel::Ch2, self.ch2_volts_div as f64));
+                            if control.send(TekControlCommand::ChannelScale(acquisition::tek_scope::Channel::Ch2, self.ch2_volts_div as f64)).is_err() {
+                                self.acquisition_status = "CH2 VOLTS/DIV command queue is unavailable; press RUN to reconnect.".into();
+                            } else {
+                                self.acquisition_status = "Sending CH2 VOLTS/DIV to TBS1062; waiting for readback...".into();
+                            }
+                        } else {
+                            self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into();
                         }
                     }
                     let mut position = if self.ch2_volts_div > 0.0 { self.ch2_offset_v / self.ch2_volts_div } else { 0.0 };
