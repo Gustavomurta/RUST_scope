@@ -108,6 +108,7 @@ impl Tmc {
     }
 
     fn request_in(&mut self, max_bytes: u32) -> Result<u8, TekError> {
+        let started = Instant::now();
         let tag = self.next_tag();
         let mut req = [0u8; USBTMC_HEADER];
         req[0] = 0x02;
@@ -116,19 +117,30 @@ impl Tmc {
         req[4..8].copy_from_slice(&max_bytes.to_le_bytes());
         self.writer.write_all(&req).map_err(|e| TekError::Usb(format!("REQUEST_DEV_DEP_MSG_IN: {e}")))?;
         self.writer.flush().map_err(|e| TekError::Usb(format!("flush REQUEST: {e}")))?;
+        if timing_trace_enabled() {
+            eprintln!("[USBTMC timing] REQUEST_DEV_DEP_MSG_IN: {:.3} ms", started.elapsed().as_secs_f64() * 1000.0);
+        }
         Ok(tag)
     }
 
     fn read_message(&mut self, expected_tag: u8) -> Result<(Vec<u8>, bool), TekError> {
+        let header_started = Instant::now();
         let mut header = [0u8; USBTMC_HEADER];
         self.reader.read_exact(&mut header).map_err(|e| TekError::Usb(format!("reading USBTMC header: {e}")))?;
+        if timing_trace_enabled() {
+            eprintln!("[USBTMC timing] USBTMC IN header: {:.3} ms", header_started.elapsed().as_secs_f64() * 1000.0);
+        }
         if header[0] != 0x02 { return Err(TekError::Protocol(format!("MsgID 0x{:02X}, expected 0x02", header[0]))); }
         if header[2] != !header[1] { return Err(TekError::Protocol("invalid bTagInverse".into())); }
         if header[1] != expected_tag { return Err(TekError::Protocol(format!("bTag {}, expected {}", header[1], expected_tag))); }
         let size = u32::from_le_bytes(header[4..8].try_into().unwrap()) as usize;
         if size > MAX_RESPONSE { return Err(TekError::Protocol(format!("TransferSize is too large: {size}"))); }
+        let payload_started = Instant::now();
         let mut data = vec![0u8; size];
         self.reader.read_exact(&mut data).map_err(|e| TekError::Usb(format!("incomplete USBTMC payload ({size} bytes): {e}")))?;
+        if timing_trace_enabled() {
+            eprintln!("[USBTMC timing] USBTMC IN payload ({size} bytes): {:.3} ms", payload_started.elapsed().as_secs_f64() * 1000.0);
+        }
         // Do not wait for a padding byte: the tested TBS1062 may not send one.
         Ok((data, header[8] & 1 != 0))
     }
