@@ -4,7 +4,13 @@
 //! USBTMC reads honor TransferSize and EOM and do not wait for optional padding.
 
 use std::io::{Read, Write};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// Enable detailed USBTMC timing diagnostics with RUST_SCOPE_TRACE_TIMING=1.
+fn timing_trace_enabled() -> bool {
+    std::env::var_os("RUST_SCOPE_TRACE_TIMING").is_some_and(|value| value == "1")
+}
+
 
 use nusb::transfer::{Bulk, In, Out};
 use nusb::MaybeFuture;
@@ -82,6 +88,7 @@ impl Tmc {
     }
 
     fn send_scpi(&mut self, command: &str) -> Result<(), TekError> {
+        let started = Instant::now();
         let payload = command.as_bytes();
         let tag = self.next_tag();
         let mut packet = vec![0u8; USBTMC_HEADER + payload.len()];
@@ -94,6 +101,9 @@ impl Tmc {
         while packet.len() % 4 != 0 { packet.push(0); }
         self.writer.write_all(&packet).map_err(|e| TekError::Usb(format!("sending {command:?}: {e}")))?;
         self.writer.flush().map_err(|e| TekError::Usb(format!("flush USB OUT: {e}")))?;
+        if timing_trace_enabled() {
+            eprintln!("[USBTMC timing] OUT {command:?}: {:.3} ms", started.elapsed().as_secs_f64() * 1000.0);
+        }
         Ok(())
     }
 
@@ -124,6 +134,7 @@ impl Tmc {
     }
 
     fn query(&mut self, command: &str) -> Result<Vec<u8>, TekError> {
+        let started = Instant::now();
         self.send_scpi(command)?;
         let mut all = Vec::new();
         for _ in 0..65 {
@@ -131,7 +142,12 @@ impl Tmc {
             let (part, eom) = self.read_message(tag)?;
             all.extend_from_slice(&part);
             if all.len() > MAX_RESPONSE { return Err(TekError::Protocol("response exceeded 1 MiB".into())); }
-            if eom { return Ok(all); }
+            if eom {
+                if timing_trace_enabled() {
+                    eprintln!("[USBTMC timing] QUERY {command:?}: {:.3} ms, {} response bytes", started.elapsed().as_secs_f64() * 1000.0, all.len());
+                }
+                return Ok(all);
+            }
         }
         Err(TekError::Protocol(format!("more than 65 fragments for {command:?}")))
     }
@@ -205,14 +221,19 @@ fn parse_scpi_number(bytes: &[u8], command: &str) -> Result<f64, TekError> {
 }
 
 fn acquire_on_session(tmc: &mut Tmc, channel: Channel, timebase_s_div: f64) -> Result<Waveform, TekError> {
+    let channel_started = Instant::now();
     let name = channel.scpi_name();
     let settings = tmc.query(&format!("{name}?"))?;
     let (volts_per_div, position_div) = parse_channel_settings(&settings)?;
     tmc.send_scpi(&format!("DATA:SOURCE {name};DATA:ENCdg SRI;DATA:WIDTH 1;DATA:START 1;DATA:STOP 2500"))?;
     let preamble = tmc.query("WFMPre?")?;
     let scale = parse_preamble(&preamble)?;
+    let curve_started = Instant::now();
     let raw_response = tmc.query("CURVE?")?;
     let raw = parse_ieee_block(&raw_response)?;
+    if timing_trace_enabled() {
+        eprintln!("[USBTMC timing] {:?} CURVE payload: {} samples, {:.3} ms; channel total: {:.3} ms", channel, raw.len(), curve_started.elapsed().as_secs_f64() * 1000.0, channel_started.elapsed().as_secs_f64() * 1000.0);
+    }
     if raw.len() != scale.points {
         return Err(TekError::Parse(format!("preamble reports {} points, but CURVE? returned {}", scale.points, raw.len())));
     }
@@ -321,6 +342,7 @@ impl TekScope {
     /// Freeze one acquisition, read CH1 and CH2, then resume RUN.
     /// Both records belong to the same frozen instrument acquisition.
     pub fn acquire_pair(&mut self) -> Result<Vec<Waveform>, TekError> {
+        let cycle_started = Instant::now();
         self.tmc.send_scpi("ACQUIRE:STATE STOP")?;
         let result = (|| {
             let timebase_s_div = parse_scpi_number(
@@ -333,6 +355,10 @@ impl TekScope {
         })();
         // Always try to return the oscilloscope to RUN mode, even if a read fails.
         let resume = self.tmc.send_scpi("ACQUIRE:STATE RUN");
+        if timing_trace_enabled() {
+            let elapsed = cycle_started.elapsed().as_secs_f64();
+            eprintln!("[USBTMC timing] CH1+CH2 cycle: {:.3} ms ({:.3} pairs/s)", elapsed * 1000.0, if elapsed > 0.0 { 1.0 / elapsed } else { 0.0 });
+        }
         match (result, resume) {
             (Ok(pair), Ok(())) => Ok(pair),
             (Err(e), _) => Err(e),
