@@ -290,7 +290,7 @@ fn acquire_on_session(
 
 /// Persistent connection to the Tektronix TBS1062.
 /// Keep this object alive during RUN to avoid reopening the USB device each cycle.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct ScopeSetup {
     pub timebase_s_div: f64,
     pub ch1_volts_per_div: f64,
