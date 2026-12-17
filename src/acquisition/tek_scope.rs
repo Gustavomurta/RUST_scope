@@ -232,14 +232,29 @@ fn parse_scpi_number(bytes: &[u8], command: &str) -> Result<f64, TekError> {
     Ok(value)
 }
 
-fn acquire_on_session(tmc: &mut Tmc, channel: Channel, timebase_s_div: f64) -> Result<Waveform, TekError> {
+fn acquire_on_session(
+    tmc: &mut Tmc,
+    channel: Channel,
+    timebase_s_div: f64,
+    volts_per_div: f64,
+    position_div: f64,
+    cached_scale: Option<Scale>,
+) -> Result<(Waveform, Scale), TekError> {
     let channel_started = Instant::now();
     let name = channel.scpi_name();
-    let settings = tmc.query(&format!("{name}?"))?;
-    let (volts_per_div, position_div) = parse_channel_settings(&settings)?;
     tmc.send_scpi(&format!("DATA:SOURCE {name};DATA:ENCdg SRI;DATA:WIDTH 1;DATA:START 1;DATA:STOP 2500"))?;
-    let preamble = tmc.query("WFMPre?")?;
-    let scale = parse_preamble(&preamble)?;
+    let scale = match cached_scale {
+        Some(scale) => {
+            if timing_trace_enabled() {
+                eprintln!("[USBTMC timing] {:?} WFMPre? cache hit", channel);
+            }
+            scale
+        }
+        None => {
+            let preamble = tmc.query("WFMPre?")?;
+            parse_preamble(&preamble)?
+        }
+    };
     let curve_started = Instant::now();
     let raw_response = tmc.query("CURVE?")?;
     let raw = parse_ieee_block(&raw_response)?;
@@ -255,11 +270,12 @@ fn acquire_on_session(tmc: &mut Tmc, channel: Channel, timebase_s_div: f64) -> R
     let samples_v = raw.iter().map(|&sample| {
         ((sample as i8 as f64 - scale.y_offset) * scale.y_multiplier + scale.y_zero) as f32
     }).collect();
-    Ok(Waveform {
+    let waveform = Waveform {
         samples_v, x_increment_s: scale.x_increment, x_zero_s: scale.x_zero,
         y_multiplier: scale.y_multiplier, y_zero: scale.y_zero, y_offset: scale.y_offset,
         volts_per_div, position_div, timebase_s_div, channel,
-    })
+    };
+    Ok((waveform, scale))
 }
 
 /// Persistent connection to the Tektronix TBS1062.
@@ -275,6 +291,9 @@ pub struct ScopeSetup {
 
 pub struct TekScope {
     tmc: Tmc,
+    setup_cache: Option<ScopeSetup>,
+    ch1_scale_cache: Option<Scale>,
+    ch2_scale_cache: Option<Scale>,
 }
 
 impl TekScope {
@@ -282,7 +301,7 @@ impl TekScope {
     pub fn connect() -> Result<Self, TekError> {
         let mut tmc = open_tmc()?;
         tmc.send_scpi("HEADER OFF;VERBOSE OFF")?;
-        Ok(Self { tmc })
+        Ok(Self { tmc, setup_cache: None, ch1_scale_cache: None, ch2_scale_cache: None })
     }
 
     /// Set a channel's vertical scale and verify it by reading the instrument back.
@@ -298,6 +317,16 @@ impl TekScope {
             return Err(TekError::Protocol(format!(
                 "{name}:SCALE was not applied: requested {volts_per_division:.6}, instrument reports {actual:.6}"
             )));
+        }
+        if let Some(setup) = self.setup_cache.as_mut() {
+            match channel {
+                Channel::Ch1 => setup.ch1_volts_per_div = actual,
+                Channel::Ch2 => setup.ch2_volts_per_div = actual,
+            }
+        }
+        match channel {
+            Channel::Ch1 => self.ch1_scale_cache = None,
+            Channel::Ch2 => self.ch2_scale_cache = None,
         }
         Ok(())
     }
@@ -320,6 +349,12 @@ impl TekScope {
                 "{name}:POSITION was not applied: requested {position_div:.3}, instrument reports {actual:.3}"
             )));
         }
+        if let Some(setup) = self.setup_cache.as_mut() {
+            match channel {
+                Channel::Ch1 => setup.ch1_position_div = actual,
+                Channel::Ch2 => setup.ch2_position_div = actual,
+            }
+        }
         Ok(())
     }
 
@@ -328,7 +363,13 @@ impl TekScope {
         if !seconds_per_division.is_finite() || seconds_per_division <= 0.0 {
             return Err(TekError::Parse(format!("invalid timebase: {seconds_per_division}")));
         }
-        self.tmc.send_scpi(&format!("HORIZONTAL:MAIN:SCALE {seconds_per_division:.9E}"))
+        self.tmc.send_scpi(&format!("HORIZONTAL:MAIN:SCALE {seconds_per_division:.9E}"))?;
+        if let Some(setup) = self.setup_cache.as_mut() {
+            setup.timebase_s_div = seconds_per_division;
+        }
+        self.ch1_scale_cache = None;
+        self.ch2_scale_cache = None;
+        Ok(())
     }
 
     /// Read the current front-panel setup without acquiring waveform data.
@@ -342,13 +383,17 @@ impl TekScope {
             parse_channel_settings(&self.tmc.query("CH1?")?)?;
         let (ch2_volts_per_div, ch2_position_div) =
             parse_channel_settings(&self.tmc.query("CH2?")?)?;
-        Ok(ScopeSetup {
+        let setup = ScopeSetup {
             timebase_s_div,
             ch1_volts_per_div,
             ch1_position_div,
             ch2_volts_per_div,
             ch2_position_div,
-        })
+        };
+        self.setup_cache = Some(setup);
+        self.ch1_scale_cache = None;
+        self.ch2_scale_cache = None;
+        Ok(setup)
     }
 
     /// Freeze one acquisition, read CH1 and CH2, then resume RUN.
@@ -357,12 +402,22 @@ impl TekScope {
         let cycle_started = Instant::now();
         self.tmc.send_scpi("ACQUIRE:STATE STOP")?;
         let result = (|| {
-            let timebase_s_div = parse_scpi_number(
-                &self.tmc.query("HORIZONTAL:MAIN:SCALE?")?,
-                "HORIZONTAL:MAIN:SCALE?",
+            if self.setup_cache.is_none() {
+                self.read_setup()?;
+            }
+            let setup = self.setup_cache.expect("setup cache initialized");
+            let (ch1, ch1_scale) = acquire_on_session(
+                &mut self.tmc, Channel::Ch1, setup.timebase_s_div,
+                setup.ch1_volts_per_div, setup.ch1_position_div,
+                self.ch1_scale_cache.clone(),
             )?;
-            let ch1 = acquire_on_session(&mut self.tmc, Channel::Ch1, timebase_s_div)?;
-            let ch2 = acquire_on_session(&mut self.tmc, Channel::Ch2, timebase_s_div)?;
+            self.ch1_scale_cache = Some(ch1_scale);
+            let (ch2, ch2_scale) = acquire_on_session(
+                &mut self.tmc, Channel::Ch2, setup.timebase_s_div,
+                setup.ch2_volts_per_div, setup.ch2_position_div,
+                self.ch2_scale_cache.clone(),
+            )?;
+            self.ch2_scale_cache = Some(ch2_scale);
             Ok(vec![ch1, ch2])
         })();
         // Always try to return the oscilloscope to RUN mode, even if a read fails.
@@ -380,11 +435,23 @@ impl TekScope {
 
     /// Capture one channel without freezing acquisition.
     pub fn acquire(&mut self, channel: Channel) -> Result<Waveform, TekError> {
-        let timebase_s_div = parse_scpi_number(
-            &self.tmc.query("HORIZONTAL:MAIN:SCALE?")?,
-            "HORIZONTAL:MAIN:SCALE?",
+        if self.setup_cache.is_none() {
+            self.read_setup()?;
+        }
+        let setup = self.setup_cache.expect("setup cache initialized");
+        let (volts_per_div, position_div, cached_scale) = match channel {
+            Channel::Ch1 => (setup.ch1_volts_per_div, setup.ch1_position_div, self.ch1_scale_cache.clone()),
+            Channel::Ch2 => (setup.ch2_volts_per_div, setup.ch2_position_div, self.ch2_scale_cache.clone()),
+        };
+        let (waveform, scale) = acquire_on_session(
+            &mut self.tmc, channel, setup.timebase_s_div,
+            volts_per_div, position_div, cached_scale,
         )?;
-        acquire_on_session(&mut self.tmc, channel, timebase_s_div)
+        match channel {
+            Channel::Ch1 => self.ch1_scale_cache = Some(scale),
+            Channel::Ch2 => self.ch2_scale_cache = Some(scale),
+        }
+        Ok(waveform)
     }
 }
 
@@ -398,6 +465,7 @@ pub fn acquire(channel: Channel) -> Result<Waveform, TekError> {
     TekScope::connect()?.acquire(channel)
 }
 
+#[derive(Debug, Clone)]
 struct Scale {
     points: usize,
     x_increment: f64,
