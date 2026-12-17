@@ -1,4 +1,9 @@
+mod acquisition;
+
 use std::time::{Duration, Instant};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use std::thread;
 
 use chrono::{DateTime, Local};
 use image::{ImageBuffer, Rgb};
@@ -9,7 +14,7 @@ const CH1_COLOR: Color32 = Color32::from_rgb(210, 150, 0); // yellow, tuned for 
 const CH2_COLOR: Color32 = Color32::from_rgb(0, 125, 190); // blue/cyan, tuned for a light background
 
 const PROGRAM_NAME: &str = "RUST_Scope";
-const PROGRAM_VERSION: &str = "1.1.0";
+const PROGRAM_VERSION: &str = "1.5.5";
 
 // Simulated acquisition: keeps a full 1-second record per channel.
 const SIM_SAMPLE_RATE_HZ: f32 = 200_000.0;
@@ -89,22 +94,33 @@ struct OscilloscopeApp {
     trigger_slope: TriggerSlope,
     trigger_mode: TriggerMode,
     trigger_level_v: f32,
-    // Mantém a linha de trigger visível durante o ajuste e por um breve instante
-    // após soltar o controle.
+    // Keep the trigger line visible while adjusting it and briefly
+    // after releasing the control.
     trigger_level_line_until: Instant,
-    // Habilita/desabilita especificamente os cursores de medição de tempo.
-    // Separado de show_measurements, que controla as leituras do rodapé.
+    // Specifically enables/disables the time-measurement cursors.
+    // This is separate from show_measurements, which controls footer readings.
     time_cursors_enabled: bool,
-    // Posição temporal dos cursores verticais A e B, em segundos no registro.
+    // Time positions of vertical cursors A and B, in seconds within the record.
     cursor_a_s: f32,
     cursor_b_s: f32,
-    // Cursores horizontais C/D para medição de amplitude, em volts.
+    // Horizontal C/D cursors for amplitude measurements, in volts.
     amplitude_cursors_enabled: bool,
     amplitude_cursor_ch2: bool,
     cursor_c_v: f32,
     cursor_d_v: f32,
     drag_cursor: Option<u8>,
     dark_mode: bool,
+    tek_mode: bool,
+    tek_channel: acquisition::tek_scope::Channel,
+    tek_both_channels: bool,
+    tek_rx: Option<Receiver<Result<Vec<acquisition::tek_scope::Waveform>, String>>>,
+    tek_setup_rx: Option<Receiver<Result<acquisition::tek_scope::ScopeSetup, String>>>,
+    tek_acquiring: bool,
+    tek_continue: Option<Arc<AtomicBool>>,
+    ch1_sample_rate_hz: f32,
+    ch2_sample_rate_hz: f32,
+    record_duration_s: f32,
+    acquisition_status: String,
 }
 
 impl Default for OscilloscopeApp {
@@ -154,12 +170,186 @@ impl Default for OscilloscopeApp {
             cursor_d_v: -1.0,
             drag_cursor: None,
             dark_mode: false,
+            tek_mode: false,
+            tek_channel: acquisition::tek_scope::Channel::Ch1,
+            tek_both_channels: true,
+            tek_rx: None,
+            tek_setup_rx: None,
+            tek_acquiring: false,
+            tek_continue: None,
+            ch1_sample_rate_hz: SIM_SAMPLE_RATE_HZ,
+            ch2_sample_rate_hz: SIM_SAMPLE_RATE_HZ,
+            record_duration_s: CAPTURE_DURATION_S,
+            acquisition_status: String::from("Simulator ready"),
         }
+    }
+}
+
+impl OscilloscopeApp {
+    /// Query the TBS front-panel setup asynchronously when physical mode is enabled.
+    fn start_tek_setup_refresh(&mut self) {
+        if self.tek_acquiring {
+            self.acquisition_status = "Setup refresh deferred: acquisition is active".into();
+            return;
+        }
+        let (tx, rx) = mpsc::sync_channel(1);
+        thread::spawn(move || {
+            let result = acquisition::tek_scope::TekScope::connect()
+                .and_then(|mut scope| scope.read_setup())
+                .map_err(|error| error.to_string());
+            let _ = tx.send(result);
+        });
+        self.tek_setup_rx = Some(rx);
+        self.acquisition_status = "Reading current setup from Tektronix TBS1062...".into();
+    }
+
+    /// Starts TBS acquisition on a dedicated thread. In dual-channel mode, each cycle
+    /// reads CH1 and CH2 sequentially and publishes the complete pair to the UI.
+    fn start_tek_worker(&mut self, continuous: bool) {
+        if self.tek_acquiring {
+            self.acquisition_status = "A USB acquisition is already active; press STOP first".into();
+            return;
+        }
+        // A one-record buffer prevents acquisition from building an unbounded
+        // backlog when the UI redraw rate is slower than the instrument.
+        let (tx, rx) = mpsc::sync_channel(1);
+        let keep_running = Arc::new(AtomicBool::new(true));
+        let worker_flag = Arc::clone(&keep_running);
+        let selected_channel = self.tek_channel;
+        let both_channels = self.tek_both_channels;
+        thread::spawn(move || {
+            // Keep one WinUSB/USBTMC session open for the entire RUN/SINGLE task.
+            // This avoids device enumeration, open and interface-claim overhead
+            // on every waveform.
+            let mut scope = match acquisition::tek_scope::TekScope::connect() {
+                Ok(scope) => scope,
+                Err(error) => { let _ = tx.send(Err(error.to_string())); return; }
+            };
+            loop {
+                if !worker_flag.load(Ordering::Relaxed) { break; }
+                let records = if both_channels {
+                    scope.acquire_pair()
+                } else {
+                    scope.acquire(selected_channel).map(|wave| vec![wave])
+                };
+                let records = match records {
+                    Ok(records) => records,
+                    Err(error) => { let _ = tx.send(Err(error.to_string())); break; }
+                };
+                if records.is_empty() { break; }
+                // Bounded channel supplies backpressure instead of accumulating
+                // stale waveforms in memory. No artificial 200 ms delay is added.
+                if tx.send(Ok(records)).is_err() || !continuous { break; }
+            }
+        });
+        self.tek_rx = Some(rx);
+        self.tek_continue = Some(keep_running);
+        self.tek_acquiring = true;
+        self.run_state = if continuous { RunState::Running } else { RunState::Single };
+        self.acquisition_status = if continuous {
+            if both_channels { "Starting repeated CH1 + CH2 acquisition...".into() }
+            else { "Starting repeated TBS1062 acquisition...".into() }
+        } else {
+            if both_channels { "Acquiring CH1 + CH2...".into() }
+            else { "Acquiring one TBS1062 record...".into() }
+        };
     }
 }
 
 impl eframe::App for OscilloscopeApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Apply a fresh front-panel setup query initiated by enabling Tektronix mode.
+        let setup_received = self.tek_setup_rx.as_ref().map(|rx| rx.try_recv());
+        match setup_received {
+            Some(Ok(Ok(setup))) => {
+                self.timebase_ms_div = (setup.timebase_s_div * 1000.0) as f32;
+                self.ch1_volts_div = setup.ch1_volts_per_div as f32;
+                self.ch1_offset_v = (setup.ch1_position_div * setup.ch1_volts_per_div) as f32;
+                self.ch2_volts_div = setup.ch2_volts_per_div as f32;
+                self.ch2_offset_v = (setup.ch2_position_div * setup.ch2_volts_per_div) as f32;
+                self.acquisition_status = format!(
+                    "TBS1062 setup updated: TIMEBASE {:.6} s/div | CH1 {:.4} V/div POS {:+.3} div | CH2 {:.4} V/div POS {:+.3} div",
+                    setup.timebase_s_div, setup.ch1_volts_per_div, setup.ch1_position_div,
+                    setup.ch2_volts_per_div, setup.ch2_position_div,
+                );
+                self.tek_setup_rx = None;
+            }
+            Some(Ok(Err(error))) => {
+                self.acquisition_status = format!("Tektronix setup query failed: {error}");
+                self.tek_setup_rx = None;
+            }
+            Some(Err(TryRecvError::Disconnected)) => {
+                self.acquisition_status = "Tektronix setup query worker disconnected".into();
+                self.tek_setup_rx = None;
+            }
+            Some(Err(TryRecvError::Empty)) | None => {}
+        }
+
+        // Consume at most one record per frame. In RUN mode, the worker keeps
+        // sending records; in SINGLE mode, it sends exactly one record and exits.
+        let received = self.tek_rx.as_ref().map(|rx| rx.try_recv());
+        match received {
+            Some(Ok(Ok(waves))) => {
+                let mut status_parts = Vec::new();
+                for wave in waves {
+                    let sample_rate = (1.0 / wave.x_increment_s) as f32;
+                    let point_count = wave.samples_v.len();
+                    let channel = wave.channel;
+                    let x_increment_s = wave.x_increment_s;
+                    let (sample_min, sample_max) = wave.samples_v.iter().copied().fold(
+                        (f32::INFINITY, f32::NEG_INFINITY),
+                        |(lo, hi), value| (lo.min(value), hi.max(value)),
+                    );
+                    let timebase_ms_div = (wave.timebase_s_div * 1000.0) as f32;
+                    let duration = point_count as f32 * x_increment_s as f32;
+                    if timebase_ms_div.is_finite() && timebase_ms_div > 0.0 {
+                        self.timebase_ms_div = timebase_ms_div;
+                    }
+                    match channel {
+                        acquisition::tek_scope::Channel::Ch1 => {
+                            self.ch1_samples = wave.samples_v;
+                            self.ch1_sample_rate_hz = sample_rate;
+                            self.ch1_volts_div = wave.volts_per_div as f32;
+                            // POSITION is expressed in divisions above/below the center.
+                            // The renderer receives the equivalent offset in volts.
+                            self.ch1_offset_v = (wave.position_div * wave.volts_per_div) as f32;
+                            self.ch1_enabled = true;
+                        }
+                        acquisition::tek_scope::Channel::Ch2 => {
+                            self.ch2_samples = wave.samples_v;
+                            self.ch2_sample_rate_hz = sample_rate;
+                            self.ch2_volts_div = wave.volts_per_div as f32;
+                            self.ch2_offset_v = (wave.position_div * wave.volts_per_div) as f32;
+                            self.ch2_enabled = true;
+                        }
+                    }
+                    self.record_duration_s = duration;
+                    status_parts.push(format!(
+                        "{:?}: {} pts, {:.3} us/sample, min={:.3} V, max={:.3} V",
+                        channel, point_count, x_increment_s * 1.0e6, sample_min, sample_max
+                    ));
+                }
+                self.view_center_s = self.record_duration_s * 0.5;
+                self.cursor_a_s = self.record_duration_s * 0.25;
+                self.cursor_b_s = self.record_duration_s * 0.75;
+                self.acquisition_time = Local::now();
+                self.acquisition_status = format!("TBS1062: {}", status_parts.join(" | "));
+            }
+            Some(Ok(Err(error))) => {
+                self.acquisition_status = format!("Acquisition error: {error}");
+                if let Some(flag) = &self.tek_continue { flag.store(false, Ordering::Relaxed); }
+                self.run_state = RunState::Stopped;
+            }
+            Some(Err(TryRecvError::Disconnected)) => {
+                self.tek_rx = None;
+                self.tek_continue = None;
+                self.tek_acquiring = false;
+                if self.run_state == RunState::Running && self.tek_mode {
+                    self.run_state = RunState::Stopped;
+                }
+            }
+            Some(Err(TryRecvError::Empty)) | None => {}
+        }
         ctx.set_visuals(if self.dark_mode {
             egui::Visuals::dark()
         } else {
@@ -214,20 +404,30 @@ impl eframe::App for OscilloscopeApp {
                     ui.separator();
 
                     if ui.button("RUN").clicked() {
-                        self.run_state = RunState::Running;
                         self.started_at = Instant::now();
+                        if self.tek_mode {
+                            self.start_tek_worker(true);
+                        } else {
+                            self.run_state = RunState::Running;
+                        }
                     }
                     if ui.button("STOP").clicked() {
                         self.run_state = RunState::Stopped;
+                        if let Some(flag) = &self.tek_continue { flag.store(false, Ordering::Relaxed); }
+                        self.acquisition_status = if self.tek_acquiring { "Stopping after current USB transfer...".into() } else { "Acquisition stopped".into() };
                     }
                     if ui.button("SINGLE").clicked() {
-                        self.run_state = RunState::Single;
                         self.started_at = Instant::now();
-                        single_requested = true;
+                        if self.tek_mode {
+                            self.start_tek_worker(false);
+                        } else {
+                            self.run_state = RunState::Single;
+                            single_requested = true;
+                        }
                     }
                     ui.separator();
                     ui.label("SOURCE:");
-                    ui.weak("SIGNAL GENERATOR (Stage 1)");
+                    ui.weak(if self.tek_mode { "TEKTRONIX TBS1062" } else { "SIGNAL GENERATOR" });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button(if self.dark_mode { "LIGHT ☀" } else { "DARK ☾" }).clicked() {
                             self.dark_mode = !self.dark_mode;
@@ -253,6 +453,29 @@ impl eframe::App for OscilloscopeApp {
             .width_range(280.0..=460.0)
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.heading("ACQUISITION SOURCE");
+                ui.separator();
+                let tek_mode_changed = ui.checkbox(&mut self.tek_mode, "Use Tektronix TBS1062").changed();
+                if tek_mode_changed && self.tek_mode {
+                    self.start_tek_setup_refresh();
+                }
+                if self.tek_mode {
+                    ui.horizontal(|ui| {
+                        ui.label("Physical input (single-channel mode):");
+                        egui::ComboBox::from_id_salt("tek_channel")
+                            .selected_text(match self.tek_channel { acquisition::tek_scope::Channel::Ch1 => "CH1", acquisition::tek_scope::Channel::Ch2 => "CH2" })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.tek_channel, acquisition::tek_scope::Channel::Ch1, "CH1");
+                                ui.selectable_value(&mut self.tek_channel, acquisition::tek_scope::Channel::Ch2, "CH2");
+                            });
+                    });
+                    ui.checkbox(&mut self.tek_both_channels, "Acquire CH1 + CH2 (sequential)");
+                    if ui.add_enabled(!self.tek_acquiring, egui::Button::new(if self.tek_acquiring { "ACQUIRING..." } else { "ACQUIRE ONCE FROM TBS1062" })).clicked() {
+                        self.start_tek_worker(false);
+                    }
+                }
+                ui.weak(&self.acquisition_status);
+                ui.add_space(12.0);
                 ui.heading("CHANNELS");
                 ui.separator();
 
@@ -290,9 +513,14 @@ impl eframe::App for OscilloscopeApp {
                 ui.add_space(16.0);
                 ui.heading("TIMEBASE");
                 ui.separator();
-                ui.add(egui::Slider::new(&mut self.timebase_ms_div, 0.01..=100.0)
-                    .logarithmic(true)
-                    .text("ms/div"));
+                if self.tek_mode {
+                    ui.label(format!("{:.6} ms/div (from TBS1062)", self.timebase_ms_div));
+                    ui.weak("Change the horizontal scale on the oscilloscope.");
+                } else {
+                    ui.add(egui::Slider::new(&mut self.timebase_ms_div, 0.01..=100.0)
+                        .logarithmic(true)
+                        .text("ms/div"));
+                }
 
                 ui.add_space(16.0);
                 ui.heading("TRIGGER");
@@ -338,8 +566,8 @@ impl eframe::App for OscilloscopeApp {
                         .text("Level (V)"),
                 );
                 if trigger_level_response.dragged() || trigger_level_response.changed() {
-                    // Continua mostrando a linha enquanto o usuário arrasta.
-                    // Após soltar, ela desaparece depois de 700 ms.
+                    // Keep showing the line while the user is dragging it.
+                    // After release, it disappears after 700 ms.
                     self.trigger_level_line_until =
                         Instant::now() + Duration::from_millis(700);
                 }
@@ -363,14 +591,14 @@ impl eframe::App for OscilloscopeApp {
                         ui.colored_label(Color32::from_rgb(170, 90, 230), "A");
                         ui.label(format!(
                             "tA = {:+.6} ms",
-                            (self.cursor_a_s - CAPTURE_DURATION_S * 0.5) * 1000.0
+                            (self.cursor_a_s - self.record_duration_s * 0.5) * 1000.0
                         ));
                     });
                     ui.horizontal(|ui| {
                         ui.colored_label(Color32::from_rgb(80, 220, 140), "B");
                         ui.label(format!(
                             "tB = {:+.6} ms",
-                            (self.cursor_b_s - CAPTURE_DURATION_S * 0.5) * 1000.0
+                            (self.cursor_b_s - self.record_duration_s * 0.5) * 1000.0
                         ));
                     });
                     let delta_t_s = (self.cursor_b_s - self.cursor_a_s).abs();
@@ -448,12 +676,21 @@ impl eframe::App for OscilloscopeApp {
                     ui.heading("MEASUREMENTS");
                     ui.separator();
                     if self.show_measurements {
-                        let ch1_vpp = 2.0 * self.ch1_amplitude_v;
-                        let ch2_vpp = 2.0 * self.ch2_amplitude_v;
-                        metric(ui, "CH1 FREQ", format!("{:.3} kHz", self.ch1_frequency_hz / 1000.0));
-                        metric(ui, "CH1 Vpp", format!("{:.2} V", ch1_vpp));
-                        metric(ui, "CH2 FREQ", format!("{:.3} kHz", self.ch2_frequency_hz / 1000.0));
-                        metric(ui, "CH2 Vpp", format!("{:.2} V", ch2_vpp));
+                        if self.tek_mode {
+                            let (ch1_freq, ch1_vpp) = measure_waveform(&self.ch1_samples, self.ch1_sample_rate_hz);
+                            let (ch2_freq, ch2_vpp) = measure_waveform(&self.ch2_samples, self.ch2_sample_rate_hz);
+                            metric(ui, "CH1 FREQ", ch1_freq.map(|v| format!("{:.3} kHz", v / 1000.0)).unwrap_or_else(|| "--".into()));
+                            metric(ui, "CH1 Vpp", ch1_vpp.map(|v| format!("{:.3} V", v)).unwrap_or_else(|| "--".into()));
+                            metric(ui, "CH2 FREQ", ch2_freq.map(|v| format!("{:.3} kHz", v / 1000.0)).unwrap_or_else(|| "--".into()));
+                            metric(ui, "CH2 Vpp", ch2_vpp.map(|v| format!("{:.3} V", v)).unwrap_or_else(|| "--".into()));
+                        } else {
+                            let ch1_vpp = 2.0 * self.ch1_amplitude_v;
+                            let ch2_vpp = 2.0 * self.ch2_amplitude_v;
+                            metric(ui, "CH1 FREQ", format!("{:.3} kHz", self.ch1_frequency_hz / 1000.0));
+                            metric(ui, "CH1 Vpp", format!("{:.2} V", ch1_vpp));
+                            metric(ui, "CH2 FREQ", format!("{:.3} kHz", self.ch2_frequency_hz / 1000.0));
+                            metric(ui, "CH2 Vpp", format!("{:.2} V", ch2_vpp));
+                        }
                     } else {
                         ui.weak("Measurements hidden");
                     }
@@ -473,7 +710,7 @@ impl eframe::App for OscilloscopeApp {
                     };
                     ui.colored_label(status_color, status_text);
                     ui.separator();
-                    ui.weak("ACQUISITION: SIMULATED");
+                    ui.weak(if self.tek_mode { "ACQUISITION: TBS1062" } else { "ACQUISITION: SIMULATED" });
                     ui.separator();
                     let (timebase_value, timebase_unit) = if self.timebase_ms_div >= 1000.0 {
                         (self.timebase_ms_div / 1000.0, "s/div")
@@ -484,7 +721,7 @@ impl eframe::App for OscilloscopeApp {
                     };
                     ui.weak(format!("TIMEBASE: {:.3} {}", timebase_value, timebase_unit));
                     ui.separator();
-                    ui.weak("SIM: 200 kS/s, 1 s record/channel");
+                    if !self.tek_mode { ui.weak("SIM: 200 kS/s, 1 s record/channel"); }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("SAVE SCREENSHOT").clicked() {
                             self.screenshot_status = "Capturing screenshot...".to_owned();
@@ -508,21 +745,21 @@ impl eframe::App for OscilloscopeApp {
                 let available = ui.available_size();
                 let (response, painter) = ui.allocate_painter(available, Sense::click_and_drag());
 
-                // Reserva espaço para os números dos eixos: 56 px à esquerda/direita
-                // e 25 px abaixo da grade para a escala horizontal.
+                // Reserve space for axis labels: 56 px on the left/right
+                // and 25 px below the graticule for the horizontal scale.
                 let plot_rect = Rect::from_min_max(
                     response.rect.min + egui::vec2(56.0, 8.0),
-                    response.rect.max - egui::vec2(56.0, 25.0),
+                    response.rect.max - egui::vec2(56.0, 82.0),
                 );
 
-                // Facilita a seleção de A/B e C/D: a área sensível é maior
-                // que a espessura das linhas e o ponteiro indica o sentido do arraste.
+                // Makes A/B and C/D easier to select: the hit area is larger
+                // than the line width, and the pointer indicates the drag direction.
                 if let Some(pointer) = response.hover_pos() {
                     if self.time_cursors_enabled {
                         let hover_span = (self.timebase_ms_div * 0.001 * 10.0)
-                            .clamp(0.000_001, CAPTURE_DURATION_S);
+                            .clamp(0.000_001, self.record_duration_s);
                         let hover_start = (self.view_center_s - hover_span * 0.5)
-                            .clamp(0.0, (CAPTURE_DURATION_S - hover_span).max(0.0));
+                            .clamp(0.0, (self.record_duration_s - hover_span).max(0.0));
                         let hover_x_a = plot_rect.left()
                             + ((self.cursor_a_s - hover_start) / hover_span) * plot_rect.width();
                         let hover_x_b = plot_rect.left()
@@ -539,11 +776,12 @@ impl eframe::App for OscilloscopeApp {
                         && pointer.x >= plot_rect.left()
                         && pointer.x <= plot_rect.right()
                     {
-                        let (volts_div, offset_v) = if self.amplitude_cursor_ch2 {
+                        let (volts_div, channel_position_v) = if self.amplitude_cursor_ch2 {
                             (self.ch2_volts_div, self.ch2_offset_v)
                         } else {
                             (self.ch1_volts_div, self.ch1_offset_v)
                         };
+                        let offset_v = if self.tek_mode { 0.0 } else { channel_position_v };
                         let ppv = (plot_rect.height() / 8.0) / volts_div.max(0.001);
                         let y_c = plot_rect.center().y
                             - (self.cursor_c_v + offset_v) * ppv;
@@ -557,15 +795,15 @@ impl eframe::App for OscilloscopeApp {
                     }
                 }
 
-                // Os cursores temporais A/B têm prioridade sobre o arraste dos canais.
+                // Time cursors A/B take priority over channel dragging.
                 if response.drag_started() {
                     self.drag_cursor = None;
                     if self.time_cursors_enabled {
                     if let Some(pointer) = response.interact_pointer_pos() {
                         let time_span = (self.timebase_ms_div * 0.001 * 10.0)
-                            .clamp(0.000_001, CAPTURE_DURATION_S);
+                            .clamp(0.000_001, self.record_duration_s);
                         let time_start = (self.view_center_s - time_span * 0.5)
-                            .clamp(0.0, (CAPTURE_DURATION_S - time_span).max(0.0));
+                            .clamp(0.0, (self.record_duration_s - time_span).max(0.0));
                         let x_a = plot_rect.left()
                             + ((self.cursor_a_s - time_start) / time_span) * plot_rect.width();
                         let x_b = plot_rect.left()
@@ -584,14 +822,15 @@ impl eframe::App for OscilloscopeApp {
                         }
                     }
                     }
-                    // Cursores C/D: linhas horizontais para medir tensão no canal escolhido.
+                    // C/D cursors: horizontal lines for measuring voltage on the selected channel.
                     if self.drag_cursor.is_none() && self.amplitude_cursors_enabled {
                         if let Some(pointer) = response.interact_pointer_pos() {
-                            let (volts_div, offset_v) = if self.amplitude_cursor_ch2 {
+                            let (volts_div, channel_position_v) = if self.amplitude_cursor_ch2 {
                                 (self.ch2_volts_div, self.ch2_offset_v)
                             } else {
                                 (self.ch1_volts_div, self.ch1_offset_v)
                             };
+                            let offset_v = if self.tek_mode { 0.0 } else { channel_position_v };
                             let ppv = (plot_rect.height() / 8.0) / volts_div.max(0.001);
                             let y_c = plot_rect.center().y - (self.cursor_c_v + offset_v) * ppv;
                             let y_d = plot_rect.center().y - (self.cursor_d_v + offset_v) * ppv;
@@ -611,7 +850,7 @@ impl eframe::App for OscilloscopeApp {
                             }
                         }
                     }
-                    self.drag_channel = if self.drag_cursor.is_none() {
+                    self.drag_channel = if self.drag_cursor.is_none() && !self.tek_mode {
                         if let Some(pointer) = response.interact_pointer_pos() {
                             nearest_channel(
                             pointer,
@@ -620,14 +859,14 @@ impl eframe::App for OscilloscopeApp {
                             &self.ch2_samples,
                             self.ch1_enabled,
                             self.ch2_enabled,
-                            SIM_SAMPLE_RATE_HZ,
+                            self.ch1_sample_rate_hz,
                             self.ch1_volts_div,
                             self.ch2_volts_div,
                             self.ch1_offset_v,
                             self.ch2_offset_v,
                             self.view_center_s,
                             (self.timebase_ms_div * 0.001 * 10.0)
-                                .clamp(0.000_001, CAPTURE_DURATION_S),
+                                .clamp(0.000_001, self.record_duration_s),
                             )
                         } else {
                             None
@@ -640,9 +879,9 @@ impl eframe::App for OscilloscopeApp {
                 if response.dragged() {
                     if let Some(pointer) = response.interact_pointer_pos() {
                         let time_span = (self.timebase_ms_div * 0.001 * 10.0)
-                            .clamp(0.000_001, CAPTURE_DURATION_S);
+                            .clamp(0.000_001, self.record_duration_s);
                         let time_start = (self.view_center_s - time_span * 0.5)
-                            .clamp(0.0, (CAPTURE_DURATION_S - time_span).max(0.0));
+                            .clamp(0.0, (self.record_duration_s - time_span).max(0.0));
                         let time_at_pointer = time_start
                             + ((pointer.x - plot_rect.left()) / plot_rect.width())
                                 .clamp(0.0, 1.0) * time_span;
@@ -653,11 +892,12 @@ impl eframe::App for OscilloscopeApp {
                         }
 
                         if matches!(self.drag_cursor, Some(3) | Some(4)) {
-                            let (volts_div, offset_v) = if self.amplitude_cursor_ch2 {
+                            let (volts_div, channel_position_v) = if self.amplitude_cursor_ch2 {
                                 (self.ch2_volts_div, self.ch2_offset_v)
                             } else {
                                 (self.ch1_volts_div, self.ch1_offset_v)
                             };
+                            let offset_v = if self.tek_mode { 0.0 } else { channel_position_v };
                             let pixels_per_volt =
                                 (plot_rect.height() / 8.0) / volts_div.max(0.001);
                             let cursor_voltage =
@@ -696,13 +936,13 @@ impl eframe::App for OscilloscopeApp {
                     self.drag_cursor = None;
                 }
 
-                // Janela de tempo visível no gráfico (10 divisões horizontais).
-                let record_duration_s = CAPTURE_DURATION_S;
+                // Visible time window in the plot (10 horizontal divisions).
+                let record_duration_s = self.record_duration_s;
                 let visible_span_s =
                     (self.timebase_ms_div * 0.001 * 10.0).clamp(0.000_001, record_duration_s);
 
-                // A roda altera o TIMEBASE mesmo com a captura congelada.
-                if response.hovered() {
+                // The mouse wheel changes the TIMEBASE even when acquisition is frozen.
+                if response.hovered() && !self.tek_mode {
                     let wheel_delta = ctx.input(|input| input.raw_scroll_delta.y);
                     if wheel_delta.abs() > 0.0 {
                         let factor = 1.15_f32.powf(-wheel_delta / 40.0);
@@ -711,9 +951,9 @@ impl eframe::App for OscilloscopeApp {
                     }
                 }
 
-                // Arrastar horizontalmente percorre o registro completo:
-                // arrastar para a direita mostra tempos anteriores;
-                // arrastar para a esquerda mostra tempos posteriores.
+                // Horizontal dragging pans across the complete record:
+                // dragging right shows earlier times;
+                // dragging left shows later times.
                 if response.dragged()
                     && self.drag_cursor.is_none()
                     && self.drag_channel.is_none()
@@ -724,8 +964,8 @@ impl eframe::App for OscilloscopeApp {
                         (delta_x / plot_rect.width()) * visible_span_s;
                 }
 
-                // Limita a janela para que ela nunca ultrapasse o início/fim
-                // do registro adquirido.
+                // Clamp the window so it never extends beyond the beginning/end
+                // of the acquired record.
                 let visible_span_s =
                     (self.timebase_ms_div * 0.001 * 10.0).clamp(0.000_001, record_duration_s);
                 let half_span_s = visible_span_s * 0.5;
@@ -736,7 +976,7 @@ impl eframe::App for OscilloscopeApp {
 
                 draw_graticule(&painter, plot_rect, plot_bg_color, plot_grid_color);
 
-                // Cursores verticais A e B: só aparecem quando a medição de tempo está ativa.
+                // Vertical cursors A and B appear only when time measurement is enabled.
                 if self.time_cursors_enabled {
                 let cursor_span = visible_span_s;
                 let cursor_start = view_start_s;
@@ -775,8 +1015,8 @@ impl eframe::App for OscilloscopeApp {
                 }
                 }
 
-                // Cursores horizontais C e D para medição de amplitude.
-                // Os valores são referenciados ao canal selecionado (CH1 ou CH2).
+                // Horizontal cursors C and D for amplitude measurement.
+                // Values are referenced to the selected channel (CH1 or CH2).
                 if self.amplitude_cursors_enabled {
                     let (volts_div, offset_v) = if self.amplitude_cursor_ch2 {
                         (self.ch2_volts_div, self.ch2_offset_v)
@@ -818,13 +1058,14 @@ impl eframe::App for OscilloscopeApp {
                     }
                 }
 
-                // Linha horizontal do nível de trigger, referenciada ao canal escolhido.
+                // Horizontal trigger-level line, referenced to the selected channel.
                 let (trigger_volts_div, trigger_offset) = match self.trigger_source {
                     TriggerSource::Ch1 => (self.ch1_volts_div, self.ch1_offset_v),
                     TriggerSource::Ch2 => (self.ch2_volts_div, self.ch2_offset_v),
                 };
+                let trigger_display_offset = if self.tek_mode { 0.0 } else { trigger_offset };
                 let trigger_y = plot_rect.center().y
-                    - (self.trigger_level_v + trigger_offset)
+                    - (self.trigger_level_v + trigger_display_offset)
                         * (plot_rect.height() / 8.0)
                         / trigger_volts_div.max(0.001);
                 if Instant::now() < self.trigger_level_line_until
@@ -847,12 +1088,12 @@ impl eframe::App for OscilloscopeApp {
                     );
                 }
 
-                // O trigger é aplicado à aquisição simulada:
-                // - AUTO: atualiza continuamente; se o nível não for atingido,
-                //   faz aquisição livre (sem sincronismo).
-                // - NORMAL: atualiza somente se houver cruzamento possível.
-                // - MANUAL: só adquire ao pressionar FORCE TRIGGER.
-                // SINGLE adquire uma vez e congela a forma de onda.
+                // Triggering is applied to the simulated acquisition:
+                // - AUTO: updates continuously; if the level is not reached,
+                //   it performs a free-running acquisition (not synchronized).
+                // - NORMAL: updates only when a valid crossing is possible.
+                // - MANUAL: acquires only when FORCE TRIGGER is pressed.
+                // SINGLE acquires once and freezes the waveform.
                 let elapsed = self.started_at.elapsed().as_secs_f32();
                 let trigger_is_ch1 = self.trigger_source == TriggerSource::Ch1;
                 let source_enabled = if trigger_is_ch1 {
@@ -884,7 +1125,7 @@ impl eframe::App for OscilloscopeApp {
                 };
 
                 let force_capture = single_requested;
-                let should_capture = match self.run_state {
+                let should_capture = !self.tek_mode && match self.run_state {
                     RunState::Running => match self.trigger_mode {
                         TriggerMode::Auto => true,
                         TriggerMode::Normal => aligned_phase.is_some(),
@@ -896,9 +1137,9 @@ impl eframe::App for OscilloscopeApp {
                 if should_capture {
                     self.acquisition_time = Local::now();
 
-                    // Na aquisição sincronizada, o cruzamento selecionado fica
-                    // no centro da grade. Os dois canais compartilham a mesma
-                    // referência temporal, como em um osciloscópio de dois canais.
+                    // In synchronized acquisition, the selected crossing is placed
+                    // at the center of the graticule. Both channels share the same
+                    // time reference, as on a two-channel oscilloscope.
                     let use_trigger = aligned_phase.is_some();
                     let ch1_phase = if use_trigger && trigger_is_ch1 {
                         aligned_phase.unwrap()
@@ -911,8 +1152,11 @@ impl eframe::App for OscilloscopeApp {
                         self.ch2_phase
                     };
 
-                    // Para FORCE TRIGGER, se o nível escolhido não puder ser
-                    // atingido, a aquisição é forçada sem sincronismo.
+                    // For FORCE TRIGGER, if the selected level cannot be
+                    // reached, acquisition is forced without synchronization.
+                    self.ch1_sample_rate_hz = SIM_SAMPLE_RATE_HZ;
+                    self.ch2_sample_rate_hz = SIM_SAMPLE_RATE_HZ;
+                    self.record_duration_s = CAPTURE_DURATION_S;
                     self.ch1_samples = capture_wave(
                         CAPTURE_SAMPLES,
                         SIM_SAMPLE_RATE_HZ,
@@ -929,21 +1173,21 @@ impl eframe::App for OscilloscopeApp {
                         ch2_phase,
                         elapsed,
                     );
-                    self.view_center_s = CAPTURE_DURATION_S * 0.5;
+                    self.view_center_s = self.record_duration_s * 0.5;
 
                     if force_capture {
                         self.run_state = RunState::Single;
                     }
                 }
 
-                // Desenha sempre os últimos dados adquiridos, inclusive em STOP e SINGLE.
+                // Always draw the most recently acquired data, including in STOP and SINGLE.
                 if self.ch1_enabled {
                     draw_captured_wave(
                         &painter, plot_rect, CH1_COLOR,
                         self.ch1_volts_div,
                         self.ch1_offset_v,
                         &self.ch1_samples,
-                        SIM_SAMPLE_RATE_HZ,
+                        self.ch1_sample_rate_hz,
                         view_start_s,
                         visible_span_s,
                     );
@@ -954,7 +1198,7 @@ impl eframe::App for OscilloscopeApp {
                         self.ch2_volts_div,
                         self.ch2_offset_v,
                         &self.ch2_samples,
-                        SIM_SAMPLE_RATE_HZ,
+                        self.ch2_sample_rate_hz,
                         view_start_s,
                         visible_span_s,
                     );
@@ -971,19 +1215,66 @@ impl eframe::App for OscilloscopeApp {
                     self.ch2_enabled,
                     view_start_s,
                     visible_span_s,
+                    self.record_duration_s,
                     axis_text_color,
                 );
+
+                // Printed setup strip is part of the viewport image and therefore
+                // appears in every saved JPG. Values are those used for this capture.
+                if self.tek_mode {
+                    let strip_top = plot_rect.bottom() + 30.0;
+                    let strip_rect = Rect::from_min_max(
+                        Pos2::new(response.rect.left() + 8.0, strip_top),
+                        Pos2::new(response.rect.right() - 8.0, response.rect.bottom() - 5.0),
+                    );
+                    painter.rect_filled(
+                        strip_rect, 3.0,
+                        if self.dark_mode { Color32::from_rgb(38, 42, 49) } else { Color32::from_rgb(232, 235, 239) },
+                    );
+                    let timebase = if self.timebase_ms_div >= 1000.0 {
+                        format!("{:.4} s/div", self.timebase_ms_div / 1000.0)
+                    } else if self.timebase_ms_div >= 1.0 {
+                        format!("{:.4} ms/div", self.timebase_ms_div)
+                    } else {
+                        format!("{:.3} us/div", self.timebase_ms_div * 1000.0)
+                    };
+                    let line1 = format!(
+                        "TEKTRONIX TBS1062   |   TIMEBASE: {}   |   CH1: {:.4} V/div  POS: {:+.3} div   |   CH2: {:.4} V/div  POS: {:+.3} div",
+                        timebase, self.ch1_volts_div,
+                        if self.ch1_volts_div > 0.0 { self.ch1_offset_v / self.ch1_volts_div } else { 0.0 },
+                        self.ch2_volts_div,
+                        if self.ch2_volts_div > 0.0 { self.ch2_offset_v / self.ch2_volts_div } else { 0.0 },
+                    );
+                    let line2 = format!(
+                        "POINTS: CH1 {}  CH2 {}   |   SAMPLE RATE: CH1 {:.3} MS/s  CH2 {:.3} MS/s   |   ACQUIRED: {}   |   Coupling / probe / trigger: not queried by this version",
+                        self.ch1_samples.len(), self.ch2_samples.len(),
+                        self.ch1_sample_rate_hz / 1_000_000.0,
+                        self.ch2_sample_rate_hz / 1_000_000.0,
+                        self.acquisition_time.format("%d/%m/%Y %H:%M:%S"),
+                    );
+                    let text_color = if self.dark_mode { Color32::from_rgb(225, 229, 235) } else { Color32::from_rgb(45, 50, 57) };
+                    painter.text(
+                        Pos2::new(strip_rect.left() + 9.0, strip_rect.top() + 13.0),
+                        egui::Align2::LEFT_CENTER, line1,
+                        egui::FontId::monospace(11.0), text_color,
+                    );
+                    painter.text(
+                        Pos2::new(strip_rect.left() + 9.0, strip_rect.top() + 34.0),
+                        egui::Align2::LEFT_CENTER, line2,
+                        egui::FontId::monospace(10.0), text_color,
+                    );
+                }
             });
 
-        if self.run_state == RunState::Running {
+        if self.run_state == RunState::Running || self.tek_acquiring {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
     }
 }
 
 
-// Salva a imagem completa da janela do osciloscópio em JPEG, no diretório
-// no diretório informado pelo usuário.
+// Saves the complete oscilloscope window as a JPEG in the directory
+// specified by the user.
 fn save_viewport_jpg(
     image: &egui::ColorImage,
     destination_directory: &str,
@@ -1003,7 +1294,7 @@ fn save_viewport_jpg(
             .ok_or("Could not convert captured image")?;
 
     let filename = format!(
-        "rust_scope_{}.jpg",
+        "Rust_scope_{}.jpg",
         Local::now().format("%Y%m%d_%H%M%S")
     );
     let directory = std::path::Path::new(destination_directory.trim());
@@ -1014,6 +1305,44 @@ fn save_viewport_jpg(
     rgb_image.save_with_format(&path, image::ImageFormat::Jpeg)?;
 
     Ok(path)
+}
+
+
+// Basic measurements calculated from the acquired voltage samples.
+// Frequency is estimated from rising crossings of the waveform midpoint.
+fn measure_waveform(samples: &[f32], sample_rate_hz: f32) -> (Option<f32>, Option<f32>) {
+    if samples.len() < 2 || !sample_rate_hz.is_finite() || sample_rate_hz <= 0.0 {
+        return (None, None);
+    }
+    let min_v = samples.iter().copied().fold(f32::INFINITY, f32::min);
+    let max_v = samples.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    if !min_v.is_finite() || !max_v.is_finite() || max_v < min_v {
+        return (None, None);
+    }
+    let vpp = max_v - min_v;
+    if vpp <= f32::EPSILON {
+        return (None, Some(vpp));
+    }
+    let midpoint = (min_v + max_v) * 0.5;
+    let mut crossings = Vec::new();
+    for i in 1..samples.len() {
+        let a = samples[i - 1];
+        let b = samples[i];
+        if a <= midpoint && b > midpoint {
+            let fraction = if (b - a).abs() > f32::EPSILON {
+                (midpoint - a) / (b - a)
+            } else { 0.0 };
+            crossings.push((i as f32 - 1.0 + fraction) / sample_rate_hz);
+        }
+    }
+    let frequency = if crossings.len() >= 2 {
+        let periods: Vec<f32> = crossings.windows(2).map(|w| w[1] - w[0]).filter(|p| *p > 0.0).collect();
+        if periods.is_empty() { None } else {
+            let mean_period = periods.iter().sum::<f32>() / periods.len() as f32;
+            (mean_period > 0.0).then_some(1.0 / mean_period)
+        }
+    } else { None };
+    (frequency, Some(vpp))
 }
 
 fn metric(ui: &mut egui::Ui, name: &str, value: String) {
@@ -1053,8 +1382,8 @@ fn draw_graticule(
     );
 }
 
-// Calcula a fase necessária para que o sinal da fonte de trigger cruze
-// o nível selecionado exatamente no centro horizontal da tela.
+// Calculates the phase required for the trigger-source signal to cross
+// the selected level exactly at the horizontal center of the screen.
 fn trigger_aligned_phase(
     amplitude_v: f32,
     frequency_hz: f32,
@@ -1079,9 +1408,9 @@ fn trigger_aligned_phase(
     Some(crossing_angle - omega * (center_time_s + elapsed_s))
 }
 
-// Simula uma aquisição e guarda todas as amostras em volts.
-// A taxa de amostragem é fixa; o TIMEBASE apenas seleciona quanto do
-// registro armazenado será mostrado na tela.
+// Simulates an acquisition and stores all samples in volts.
+// The sample rate is fixed; TIMEBASE only selects how much of the
+// stored record is displayed on screen.
 fn capture_wave(
     sample_count: usize,
     sample_rate_hz: f32,
@@ -1101,9 +1430,9 @@ fn capture_wave(
     samples
 }
 
-// Desenha somente o trecho visível do registro armazenado.
-// A redução min/max por pixel preserva picos quando há muitas amostras
-// para cada pixel horizontal.
+// Draws only the visible portion of the stored record.
+// Per-pixel min/max reduction preserves peaks when many samples
+// map to each horizontal pixel.
 fn draw_captured_wave(
     painter: &egui::Painter,
     rect: Rect,
@@ -1123,8 +1452,17 @@ fn draw_captured_wave(
     let record_duration_s = samples.len() as f32 / sample_rate_hz;
     let visible_span = visible_time_span_s.clamp(0.000_001, record_duration_s);
     let view_start_s = view_start_s.clamp(0.0, (record_duration_s - visible_span).max(0.0));
-    let pixels_per_volt = (rect.height() / 8.0) / volts_div.max(0.001);
+    // Both channels use the same physical screen reference: the plot center.
+    // POSITION is specified by the TBS1062 in divisions, not in an independent
+    // pixel coordinate system. Convert the stored voltage offset back to divs
+    // and apply it to the signal's own V/div scale.
+    let pixels_per_div = rect.height() / 8.0;
+    let volts_per_div = volts_div.max(0.001);
+    let position_div = offset_v / volts_per_div;
     let center_y = rect.center().y;
+    let volts_to_screen_y = |volts: f32| {
+        center_y - (volts / volts_per_div + position_div) * pixels_per_div
+    };
     let stroke = Stroke::new(1.5_f32, color);
     let mut previous: Option<Pos2> = None;
 
@@ -1149,12 +1487,9 @@ fn draw_captured_wave(
         let representative_v = (min_v + max_v) * 0.5;
 
         let x = rect.left() + (px as f32 + 0.5) / pixels as f32 * rect.width();
-        let y_min = center_y - (max_v + offset_v) * pixels_per_volt;
-        let y_max = center_y - (min_v + offset_v) * pixels_per_volt;
-        let current = Pos2::new(
-            x,
-            center_y - (representative_v + offset_v) * pixels_per_volt,
-        );
+        let y_min = volts_to_screen_y(max_v);
+        let y_max = volts_to_screen_y(min_v);
+        let current = Pos2::new(x, volts_to_screen_y(representative_v));
 
         painter.line_segment([Pos2::new(x, y_min), Pos2::new(x, y_max)], stroke);
         if let Some(prev) = previous {
@@ -1164,7 +1499,7 @@ fn draw_captured_wave(
     }
 }
 
-// Retorna o canal cujo traço está mais próximo do cursor no ponto x.
+// Returns the channel whose trace is closest to the cursor at x.
 fn nearest_channel(
     pointer: Pos2,
     rect: Rect,
@@ -1229,11 +1564,12 @@ fn draw_axis_labels(
     ch2_enabled: bool,
     view_start_s: f32,
     visible_time_span_s: f32,
+    record_duration_s: f32,
     color: Color32,
 ) {
     let font = egui::FontId::monospace(11.0);
 
-    // Escolhe automaticamente a unidade da escala X conforme a janela visível.
+    // Automatically selects the X-axis unit based on the visible window.
     let (time_scale, time_unit) = if visible_time_span_s >= 1.0 {
         (1.0, "s")
     } else if visible_time_span_s >= 0.001 {
@@ -1242,9 +1578,9 @@ fn draw_axis_labels(
         (1_000_000.0, "us")
     };
 
-    // Escala horizontal: acompanha o deslocamento dentro do registro.
-    // O instante zero corresponde ao centro temporal da aquisição.
-    let capture_origin_s = CAPTURE_DURATION_S * 0.5;
+    // Horizontal scale: follows the offset within the record.
+    // Time zero corresponds to the temporal center of the acquisition.
+    let capture_origin_s = record_duration_s * 0.5;
     for i in 0..=10 {
         let fraction = i as f32 / 10.0;
         let x = rect.left() + rect.width() * fraction;
@@ -1259,7 +1595,7 @@ fn draw_axis_labels(
         );
     }
 
-    // Escala vertical: cada canal escolhe V ou mV de forma independente.
+    // Vertical scale: each channel independently selects V or mV.
     if ch1_enabled {
         let (voltage_scale, voltage_unit) = if ch1_volts_div < 1.0 {
             (1_000.0, "mV")

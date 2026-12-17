@@ -1,0 +1,414 @@
+//! USBTMC acquisition driver for the Tektronix TBS1062.
+//!
+//! Rust port of the sequence validated by the Go program TBS1062_CURVE_V04.
+//! USBTMC reads honor TransferSize and EOM and do not wait for optional padding.
+
+use std::io::{Read, Write};
+use std::time::Duration;
+
+use nusb::transfer::{Bulk, In, Out};
+use nusb::MaybeFuture;
+
+const VID: u16 = 0x0699;
+const PID: u16 = 0x03B0;
+const INTERFACE: u8 = 0;
+const EP_IN: u8 = 0x85;
+const EP_OUT: u8 = 0x06;
+const USBTMC_HEADER: usize = 12;
+const MAX_RESPONSE: usize = 1 << 20;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Channel {
+    Ch1,
+    Ch2,
+}
+
+impl Channel {
+    fn scpi_name(self) -> &'static str {
+        match self { Self::Ch1 => "CH1", Self::Ch2 => "CH2" }
+    }
+}
+
+#[derive(Debug, Clone)]
+#[allow(dead_code)] // Calibration and preamble fields are intentionally retained for future use.
+pub struct Waveform {
+    /// Samples converted to volts.
+    pub samples_v: Vec<f32>,
+    /// Time interval between samples (seconds).
+    pub x_increment_s: f64,
+    /// Timestamp of the first sample (seconds).
+    pub x_zero_s: f64,
+    pub y_multiplier: f64,
+    pub y_zero: f64,
+    pub y_offset: f64,
+    /// Vertical scale queried from the TBS front panel (V/div).
+    pub volts_per_div: f64,
+    /// Vertical position queried from the TBS front panel (divisions from center).
+    pub position_div: f64,
+    /// Main horizontal timebase queried from the oscilloscope (seconds/division).
+    pub timebase_s_div: f64,
+    pub channel: Channel,
+}
+
+#[derive(Debug)]
+pub enum TekError {
+    Usb(String),
+    Protocol(String),
+    Parse(String),
+}
+
+impl std::fmt::Display for TekError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Usb(s) => write!(f, "USB: {s}"),
+            Self::Protocol(s) => write!(f, "USBTMC: {s}"),
+            Self::Parse(s) => write!(f, "Waveform data: {s}"),
+        }
+    }
+}
+impl std::error::Error for TekError {}
+
+struct Tmc {
+    reader: nusb::io::EndpointRead<Bulk>,
+    writer: nusb::io::EndpointWrite<Bulk>,
+    tag: u8,
+}
+
+impl Tmc {
+    fn next_tag(&mut self) -> u8 {
+        self.tag = self.tag.wrapping_add(1);
+        if self.tag == 0 { self.tag = 1; }
+        self.tag
+    }
+
+    fn send_scpi(&mut self, command: &str) -> Result<(), TekError> {
+        let payload = command.as_bytes();
+        let tag = self.next_tag();
+        let mut packet = vec![0u8; USBTMC_HEADER + payload.len()];
+        packet[0] = 0x01;
+        packet[1] = tag;
+        packet[2] = !tag;
+        packet[4..8].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+        packet[8] = 1; // EOM: fim da mensagem USBTMC OUT
+        packet[USBTMC_HEADER..].copy_from_slice(payload);
+        while packet.len() % 4 != 0 { packet.push(0); }
+        self.writer.write_all(&packet).map_err(|e| TekError::Usb(format!("sending {command:?}: {e}")))?;
+        self.writer.flush().map_err(|e| TekError::Usb(format!("flush USB OUT: {e}")))?;
+        Ok(())
+    }
+
+    fn request_in(&mut self, max_bytes: u32) -> Result<u8, TekError> {
+        let tag = self.next_tag();
+        let mut req = [0u8; USBTMC_HEADER];
+        req[0] = 0x02;
+        req[1] = tag;
+        req[2] = !tag;
+        req[4..8].copy_from_slice(&max_bytes.to_le_bytes());
+        self.writer.write_all(&req).map_err(|e| TekError::Usb(format!("REQUEST_DEV_DEP_MSG_IN: {e}")))?;
+        self.writer.flush().map_err(|e| TekError::Usb(format!("flush REQUEST: {e}")))?;
+        Ok(tag)
+    }
+
+    fn read_message(&mut self, expected_tag: u8) -> Result<(Vec<u8>, bool), TekError> {
+        let mut header = [0u8; USBTMC_HEADER];
+        self.reader.read_exact(&mut header).map_err(|e| TekError::Usb(format!("reading USBTMC header: {e}")))?;
+        if header[0] != 0x02 { return Err(TekError::Protocol(format!("MsgID 0x{:02X}, expected 0x02", header[0]))); }
+        if header[2] != !header[1] { return Err(TekError::Protocol("invalid bTagInverse".into())); }
+        if header[1] != expected_tag { return Err(TekError::Protocol(format!("bTag {}, expected {}", header[1], expected_tag))); }
+        let size = u32::from_le_bytes(header[4..8].try_into().unwrap()) as usize;
+        if size > MAX_RESPONSE { return Err(TekError::Protocol(format!("TransferSize is too large: {size}"))); }
+        let mut data = vec![0u8; size];
+        self.reader.read_exact(&mut data).map_err(|e| TekError::Usb(format!("incomplete USBTMC payload ({size} bytes): {e}")))?;
+        // Do not wait for a padding byte: the tested TBS1062 may not send one.
+        Ok((data, header[8] & 1 != 0))
+    }
+
+    fn query(&mut self, command: &str) -> Result<Vec<u8>, TekError> {
+        self.send_scpi(command)?;
+        let mut all = Vec::new();
+        for _ in 0..65 {
+            let tag = self.request_in(4096)?;
+            let (part, eom) = self.read_message(tag)?;
+            all.extend_from_slice(&part);
+            if all.len() > MAX_RESPONSE { return Err(TekError::Protocol("response exceeded 1 MiB".into())); }
+            if eom { return Ok(all); }
+        }
+        Err(TekError::Protocol(format!("more than 65 fragments for {command:?}")))
+    }
+}
+
+/// Opens a USBTMC session. The same session is reused for repeated acquisitions.
+fn open_tmc() -> Result<Tmc, TekError> {
+    let info = nusb::list_devices().wait()
+        .map_err(|e| TekError::Usb(format!("listing devices: {e}")))?
+        .find(|d| d.vendor_id() == VID && d.product_id() == PID)
+        .ok_or_else(|| TekError::Usb("TBS1062 (VID 0699, PID 03B0) not found".into()))?;
+    let device = info.open().wait().map_err(|e| TekError::Usb(format!("opening TBS1062: {e}")))?;
+    let interface = device.claim_interface(INTERFACE).wait()
+        .map_err(|e| TekError::Usb(format!("claiming interface 0: {e}")))?;
+    let writer = interface.endpoint::<Bulk, Out>(EP_OUT)
+        .map_err(|e| TekError::Usb(format!("endpoint Bulk OUT 0x{EP_OUT:02X}: {e}")))?.writer(4096);
+    let reader = interface.endpoint::<Bulk, In>(EP_IN)
+        .map_err(|e| TekError::Usb(format!("endpoint Bulk IN 0x{EP_IN:02X}: {e}")))?
+        .reader(4096).with_read_timeout(Duration::from_secs(5));
+    Ok(Tmc { reader, writer, tag: 0 })
+}
+
+fn parse_channel_settings(bytes: &[u8]) -> Result<(f64, f64), TekError> {
+    let text = String::from_utf8_lossy(bytes);
+    let trimmed = text.trim();
+
+    // With HEADER OFF and VERBOSE OFF, the TBS1062 answers CHx? with
+    // a positional list: PROBE;CURRENTPROBE;SCALE;POSITION;
+    // COUPLING;BANDWIDTH;INVERT;YUNIT.
+    // Example: 1.0E1;1.0E1;5.0E0;2.0E0;DC;OFF;OFF;"V"
+    let fields: Vec<&str> = trimmed.split(';').map(str::trim).collect();
+    let (scale, position) = if fields.len() >= 4
+        && fields[2].parse::<f64>().is_ok()
+        && fields[3].parse::<f64>().is_ok()
+    {
+        (fields[2].parse::<f64>().unwrap(), fields[3].parse::<f64>().unwrap())
+    } else {
+        // Compatibility with VERBOSE responses, which include
+        // the SCALE and POSITION field names.
+        let upper = trimmed.to_ascii_uppercase();
+        let get = |key: &str| -> Result<f64, TekError> {
+            let at = upper.find(key)
+                .ok_or_else(|| TekError::Parse(format!("CHx? response is missing {key}: {trimmed}")))?
+                + key.len();
+            let tail = trimmed[at..].trim_start();
+            let tail = tail.strip_prefix('=').unwrap_or(tail).trim_start();
+            let tail = tail.strip_prefix(' ').unwrap_or(tail).trim_start();
+            let token: String = tail.chars()
+                .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '+' | '-' | 'E' | 'e'))
+                .collect();
+            token.parse::<f64>()
+                .map_err(|e| TekError::Parse(format!("{key}: {e}; response: {trimmed}")))
+        };
+        (get("SCALE")?, get("POSITION")?)
+    };
+
+    if !scale.is_finite() || scale <= 0.0 || !position.is_finite() {
+        return Err(TekError::Parse(format!("invalid SCALE/POSITION: {trimmed}")));
+    }
+    Ok((scale, position))
+}
+
+fn parse_scpi_number(bytes: &[u8], command: &str) -> Result<f64, TekError> {
+    let text = String::from_utf8_lossy(bytes);
+    let value = text.trim().parse::<f64>()
+        .map_err(|e| TekError::Parse(format!("{command} returned an invalid number: {e}; response: {}", text.trim())))?;
+    if !value.is_finite() || value <= 0.0 {
+        return Err(TekError::Parse(format!("{command} returned an invalid value: {value}")));
+    }
+    Ok(value)
+}
+
+fn acquire_on_session(tmc: &mut Tmc, channel: Channel, timebase_s_div: f64) -> Result<Waveform, TekError> {
+    let name = channel.scpi_name();
+    let settings = tmc.query(&format!("{name}?"))?;
+    let (volts_per_div, position_div) = parse_channel_settings(&settings)?;
+    tmc.send_scpi(&format!("DATA:SOURCE {name};DATA:ENCdg SRI;DATA:WIDTH 1;DATA:START 1;DATA:STOP 2500"))?;
+    let preamble = tmc.query("WFMPre?")?;
+    let scale = parse_preamble(&preamble)?;
+    let raw_response = tmc.query("CURVE?")?;
+    let raw = parse_ieee_block(&raw_response)?;
+    if raw.len() != scale.points {
+        return Err(TekError::Parse(format!("preamble reports {} points, but CURVE? returned {}", scale.points, raw.len())));
+    }
+    // TekScope's Wireshark trace uses SRI (signed integer), WIDTH 1.
+    // Interpret each byte as an i8; treating it as u8 creates a 128-count
+    // discontinuity at the sign boundary and produces false spikes/noise.
+    let samples_v = raw.iter().map(|&sample| {
+        ((sample as i8 as f64 - scale.y_offset) * scale.y_multiplier + scale.y_zero) as f32
+    }).collect();
+    Ok(Waveform {
+        samples_v, x_increment_s: scale.x_increment, x_zero_s: scale.x_zero,
+        y_multiplier: scale.y_multiplier, y_zero: scale.y_zero, y_offset: scale.y_offset,
+        volts_per_div, position_div, timebase_s_div, channel,
+    })
+}
+
+/// Persistent connection to the Tektronix TBS1062.
+/// Keep this object alive during RUN to avoid reopening the USB device each cycle.
+#[derive(Debug, Clone, Copy)]
+pub struct ScopeSetup {
+    pub timebase_s_div: f64,
+    pub ch1_volts_per_div: f64,
+    pub ch1_position_div: f64,
+    pub ch2_volts_per_div: f64,
+    pub ch2_position_div: f64,
+}
+
+pub struct TekScope {
+    tmc: Tmc,
+}
+
+impl TekScope {
+    /// Open the instrument once and apply session-wide SCPI formatting settings.
+    pub fn connect() -> Result<Self, TekError> {
+        let mut tmc = open_tmc()?;
+        tmc.send_scpi("HEADER OFF;VERBOSE OFF")?;
+        Ok(Self { tmc })
+    }
+
+    /// Read the current front-panel setup without acquiring waveform data.
+    /// Called as soon as the user enables the physical Tektronix source.
+    pub fn read_setup(&mut self) -> Result<ScopeSetup, TekError> {
+        let timebase_s_div = parse_scpi_number(
+            &self.tmc.query("HORIZONTAL:MAIN:SCALE?")?,
+            "HORIZONTAL:MAIN:SCALE?",
+        )?;
+        let (ch1_volts_per_div, ch1_position_div) =
+            parse_channel_settings(&self.tmc.query("CH1?")?)?;
+        let (ch2_volts_per_div, ch2_position_div) =
+            parse_channel_settings(&self.tmc.query("CH2?")?)?;
+        Ok(ScopeSetup {
+            timebase_s_div,
+            ch1_volts_per_div,
+            ch1_position_div,
+            ch2_volts_per_div,
+            ch2_position_div,
+        })
+    }
+
+    /// Freeze one acquisition, read CH1 and CH2, then resume RUN.
+    /// Both records belong to the same frozen instrument acquisition.
+    pub fn acquire_pair(&mut self) -> Result<Vec<Waveform>, TekError> {
+        self.tmc.send_scpi("ACQUIRE:STATE STOP")?;
+        let result = (|| {
+            let timebase_s_div = parse_scpi_number(
+                &self.tmc.query("HORIZONTAL:MAIN:SCALE?")?,
+                "HORIZONTAL:MAIN:SCALE?",
+            )?;
+            let ch1 = acquire_on_session(&mut self.tmc, Channel::Ch1, timebase_s_div)?;
+            let ch2 = acquire_on_session(&mut self.tmc, Channel::Ch2, timebase_s_div)?;
+            Ok(vec![ch1, ch2])
+        })();
+        // Always try to return the oscilloscope to RUN mode, even if a read fails.
+        let resume = self.tmc.send_scpi("ACQUIRE:STATE RUN");
+        match (result, resume) {
+            (Ok(pair), Ok(())) => Ok(pair),
+            (Err(e), _) => Err(e),
+            (Ok(_), Err(e)) => Err(e),
+        }
+    }
+
+    /// Capture one channel without freezing acquisition.
+    pub fn acquire(&mut self, channel: Channel) -> Result<Waveform, TekError> {
+        let timebase_s_div = parse_scpi_number(
+            &self.tmc.query("HORIZONTAL:MAIN:SCALE?")?,
+            "HORIZONTAL:MAIN:SCALE?",
+        )?;
+        acquire_on_session(&mut self.tmc, channel, timebase_s_div)
+    }
+}
+
+/// Compatibility helper: opens a short-lived session for one CH1+CH2 pair.
+pub fn acquire_pair() -> Result<Vec<Waveform>, TekError> {
+    TekScope::connect()?.acquire_pair()
+}
+
+/// Compatibility helper: opens a short-lived session for one channel.
+pub fn acquire(channel: Channel) -> Result<Waveform, TekError> {
+    TekScope::connect()?.acquire(channel)
+}
+
+struct Scale {
+    points: usize,
+    x_increment: f64,
+    x_zero: f64,
+    y_multiplier: f64,
+    y_zero: f64,
+    y_offset: f64,
+}
+
+fn parse_preamble(bytes: &[u8]) -> Result<Scale, TekError> {
+    let text = String::from_utf8_lossy(bytes);
+    let fields: Vec<&str> = text.trim().split(';').collect();
+    if fields.len() < 15 { return Err(TekError::Parse(format!("WFMPre? returned {} fields; expected at least 15", fields.len()))); }
+    let number = |i: usize, name: &str| -> Result<f64, TekError> {
+        fields[i].trim().parse::<f64>().map_err(|e| TekError::Parse(format!("{name}: {e}")))
+    };
+    let points = fields[5].trim().parse::<usize>().map_err(|e| TekError::Parse(format!("NR_PT: {e}")))?;
+    if points == 0 || points > MAX_RESPONSE { return Err(TekError::Parse(format!("invalid point count: {points}"))); }
+    let scale = Scale {
+        points,
+        x_increment: number(8, "XINCR")?,
+        x_zero: number(10, "XZERO")?,
+        y_multiplier: number(12, "YMULT")?,
+        y_zero: number(13, "YZERO")?,
+        y_offset: number(14, "YOFF")?,
+    };
+    if !scale.x_increment.is_finite() || scale.x_increment <= 0.0 || !scale.y_multiplier.is_finite() {
+        return Err(TekError::Parse("invalid time/vertical scale".into()));
+    }
+    Ok(scale)
+}
+
+fn parse_ieee_block(response: &[u8]) -> Result<&[u8], TekError> {
+    let start = response.iter().position(|&b| b == b'#')
+        .ok_or_else(|| TekError::Parse("IEEE 488.2 binary block marker (#) not found".into()))?;
+    if start + 2 > response.len() { return Err(TekError::Parse("incomplete IEEE header".into())); }
+    let digits = (response[start + 1] as char).to_digit(10).unwrap_or(0) as usize;
+    if digits == 0 || digits > 9 || start + 2 + digits > response.len() {
+        return Err(TekError::Parse("invalid IEEE block digit count".into()));
+    }
+    let length_text = std::str::from_utf8(&response[start + 2..start + 2 + digits])
+        .map_err(|e| TekError::Parse(format!("IEEE length field is not ASCII: {e}")))?;
+    let length = length_text.parse::<usize>().map_err(|e| TekError::Parse(format!("invalid IEEE length field: {e}")))?;
+    let data_start = start + 2 + digits;
+    let data_end = data_start.checked_add(length).ok_or_else(|| TekError::Parse("IEEE block length overflow".into()))?;
+    if data_end > response.len() { return Err(TekError::Parse(format!("incomplete block: expected {length} bytes, available {}", response.len().saturating_sub(data_start)))); }
+    Ok(&response[data_start..data_end])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_tbs_preamble() {
+        let p = b"1;8;BIN;RP;MSB;2500;\"Ch1\";Y;1.0E-6;0;-1.25E-3;\"s\";8.0E-2;0.0E0;1.28E2;\"Volts\"";
+        let s = parse_preamble(p).unwrap();
+        assert_eq!(s.points, 2500);
+        assert!((s.x_increment - 1e-6).abs() < 1e-15);
+        assert!((s.y_multiplier - 0.08).abs() < 1e-12);
+    }
+
+    #[test]
+    fn parses_channel_scale_and_position_verbose() {
+        let (scale, position) = parse_channel_settings(b"CH1:SCALE 2.0E0;POSITION 1.5E0;COUPLING DC").unwrap();
+        assert!((scale - 2.0).abs() < 1e-12);
+        assert!((position - 1.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn parses_channel_query_compact_response() {
+        let (scale, position) = parse_channel_settings(
+            b"1.0E1;1.0E1;5.0E0;2.0E0;DC;OFF;OFF;\"V\""
+        ).unwrap();
+        assert!((scale - 5.0).abs() < 1e-12);
+        assert!((position - 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn parses_horizontal_timebase_response() {
+        let value = parse_scpi_number(b"5.0E-4\r\n", "HORIZONTAL:MAIN:SCALE?").unwrap();
+        assert!((value - 5.0e-4).abs() < 1.0e-12);
+    }
+
+
+    #[test]
+    fn signed_sri_byte_is_interpreted_as_twos_complement() {
+        assert_eq!(0x80_u8 as i8, -128);
+        assert_eq!(0xFF_u8 as i8, -1);
+        assert_eq!(0x7F_u8 as i8, 127);
+    }
+
+    #[test]
+    fn parses_ieee_block() {
+        let b = b"#42500abcde";
+        assert_eq!(parse_ieee_block(b).unwrap(), b"abcde");
+    }
+}
