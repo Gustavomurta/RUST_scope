@@ -502,57 +502,6 @@ impl TekScope {
         }
     }
 
-    /// Apply and verify the TBS1062 edge-trigger source.
-    pub fn set_trigger_source(&mut self, source: TriggerSource) -> Result<(), TekError> {
-        self.tmc.send_scpi(&format!("TRIGGER:MAIN:EDGE:SOURCE {}", source.scpi_name()))?;
-        let actual = parse_trigger_setup(&mut self.tmc)?;
-        if actual.source != source {
-            return Err(TekError::Protocol(format!("trigger source readback mismatch: requested {:?}, instrument reports {:?}", source, actual.source)));
-        }
-        if let Some(setup) = self.setup_cache.as_mut() { setup.trigger = actual; }
-        Ok(())
-    }
-
-    /// Apply and verify the TBS1062 edge-trigger slope.
-    pub fn set_trigger_slope(&mut self, slope: TriggerSlope) -> Result<(), TekError> {
-        let value = match slope { TriggerSlope::Rising => "RISE", TriggerSlope::Falling => "FALL" };
-        self.tmc.send_scpi(&format!("TRIGGER:MAIN:EDGE:SLOPE {value}"))?;
-        let actual = parse_trigger_setup(&mut self.tmc)?;
-        if actual.slope != slope {
-            return Err(TekError::Protocol(format!("trigger slope readback mismatch: requested {:?}, instrument reports {:?}", slope, actual.slope)));
-        }
-        if let Some(setup) = self.setup_cache.as_mut() { setup.trigger = actual; }
-        Ok(())
-    }
-
-    /// Apply and verify AUTO/NORMAL trigger mode. MANUAL is an application action, not a TBS trigger mode.
-    pub fn set_trigger_mode(&mut self, mode: TriggerMode) -> Result<(), TekError> {
-        let value = match mode { TriggerMode::Auto => "AUTO", TriggerMode::Normal => "NORMAL" };
-        self.tmc.send_scpi(&format!("TRIGGER:MAIN:MODE {value}"))?;
-        let actual = parse_trigger_setup(&mut self.tmc)?;
-        if actual.mode != mode {
-            return Err(TekError::Protocol(format!("trigger mode readback mismatch: requested {:?}, instrument reports {:?}", mode, actual.mode)));
-        }
-        if let Some(setup) = self.setup_cache.as_mut() { setup.trigger = actual; }
-        Ok(())
-    }
-
-    /// Apply and verify the trigger level in volts.
-    pub fn set_trigger_level(&mut self, level_v: f64) -> Result<(), TekError> {
-        if !level_v.is_finite() {
-            return Err(TekError::Parse(format!("invalid trigger level: {level_v}")));
-        }
-        self.tmc.send_scpi(&format!("TRIGGER:MAIN:LEVEL {level_v:.6E}"))?;
-        let actual = parse_trigger_setup(&mut self.tmc)?;
-        // The TBS1062 quantizes trigger levels according to its vertical scale.
-        // The instrument's readback is authoritative; do not reject valid quantized values.
-        if !actual.level_v.is_finite() {
-            return Err(TekError::Protocol("instrument returned a non-finite trigger level".into()));
-        }
-        if let Some(setup) = self.setup_cache.as_mut() { setup.trigger = actual; }
-        Ok(())
-    }
-
     /// Force the current trigger acquisition, equivalent to the front-panel FORCE button.
     pub fn force_trigger(&mut self) -> Result<(), TekError> {
         self.tmc.send_scpi("TRIGGER:FORCE")
