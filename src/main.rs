@@ -68,6 +68,13 @@ enum TekControlCommand {
     Timebase(f64),
     ChannelScale(acquisition::tek_scope::Channel, f64),
     ChannelPosition(acquisition::tek_scope::Channel, f64),
+    TriggerSettings {
+        source: acquisition::tek_scope::TriggerSource,
+        slope: acquisition::tek_scope::TriggerSlope,
+        mode: acquisition::tek_scope::TriggerMode,
+        level_v: f64,
+    },
+    ForceTrigger,
 }
 
 struct OscilloscopeApp {
@@ -104,6 +111,7 @@ struct OscilloscopeApp {
     trigger_slope: TriggerSlope,
     trigger_mode: TriggerMode,
     trigger_level_v: f32,
+    trigger_update_deadline: Option<Instant>,
     // Keep the trigger line visible while adjusting it and briefly
     // after releasing the control.
     trigger_level_line_until: Instant,
@@ -175,6 +183,7 @@ impl Default for OscilloscopeApp {
             trigger_slope: TriggerSlope::Rising,
             trigger_mode: TriggerMode::Auto,
             trigger_level_v: 0.0,
+            trigger_update_deadline: None,
             trigger_level_line_until: Instant::now(),
             time_cursors_enabled: false,
             cursor_a_s: 0.499,
@@ -281,6 +290,15 @@ impl OscilloscopeApp {
                                     .map(|setup| { let _ = setup_tx.send(Ok(setup)); })
                                     .map_err(|error| format!("{:?} POSITION readback failed: {error}", channel)))
                         },
+                        TekControlCommand::TriggerSettings { source, slope, mode, level_v } => {
+                            scope.apply_trigger_settings(source, slope, mode, level_v)
+                                .map_err(|error| format!("TRIGGER SETTINGS command failed: {error}"))
+                                .and_then(|_| scope.cached_setup()
+                                    .map(|setup| { let _ = setup_tx.send(Ok(setup)); })
+                                    .map_err(|error| format!("TRIGGER SETTINGS cached setup failed: {error}")))
+                        },
+                        TekControlCommand::ForceTrigger => scope.force_trigger()
+                            .map_err(|error| format!("FORCE TRIGGER command failed: {error}")),
                     };
                     if let Err(message) = result {
                         let _ = tx.send(Err(message));
@@ -340,6 +358,19 @@ impl eframe::App for OscilloscopeApp {
                 self.ch2_probe_factor = setup.ch2_probe_factor as f32;
                 self.ch2_volts_div = setup.ch2_volts_per_div as f32;
                 self.ch2_offset_v = (setup.ch2_position_div * setup.ch2_volts_per_div) as f32;
+                self.trigger_source = match setup.trigger.source {
+                    acquisition::tek_scope::TriggerSource::Ch1 => TriggerSource::Ch1,
+                    acquisition::tek_scope::TriggerSource::Ch2 => TriggerSource::Ch2,
+                };
+                self.trigger_slope = match setup.trigger.slope {
+                    acquisition::tek_scope::TriggerSlope::Rising => TriggerSlope::Rising,
+                    acquisition::tek_scope::TriggerSlope::Falling => TriggerSlope::Falling,
+                };
+                self.trigger_mode = match setup.trigger.mode {
+                    acquisition::tek_scope::TriggerMode::Auto => TriggerMode::Auto,
+                    acquisition::tek_scope::TriggerMode::Normal => TriggerMode::Normal,
+                };
+                self.trigger_level_v = setup.trigger.level_v as f32;
                 if probe_changed {
                     self.acquisition_status = format!(
                         "Probe attenuation updated: CH1 {:.0}X | CH2 {:.0}X",
@@ -752,6 +783,9 @@ impl eframe::App for OscilloscopeApp {
                 ui.heading("TRIGGER");
                 ui.separator();
 
+                let previous_trigger_source = self.trigger_source;
+                let previous_trigger_mode = self.trigger_mode;
+                let previous_trigger_slope = self.trigger_slope;
                 ui.label("Source");
                 egui::ComboBox::from_id_salt("trigger_source")
                     .selected_text(match self.trigger_source {
@@ -787,21 +821,66 @@ impl eframe::App for OscilloscopeApp {
                         ui.selectable_value(&mut self.trigger_slope, TriggerSlope::Falling, "Falling edge");
                     });
 
+                let previous_trigger_level = self.trigger_level_v;
                 let trigger_level_response = ui.add(
                     egui::Slider::new(&mut self.trigger_level_v, -8.0..=8.0)
                         .text("Level (V)"),
                 );
+
+                // Debounce all trigger controls together: wait 300 ms after the
+                // most recent change, then send one consolidated configuration.
+                let trigger_controls_changed =
+                    self.trigger_source != previous_trigger_source
+                    || self.trigger_mode != previous_trigger_mode
+                    || self.trigger_slope != previous_trigger_slope
+                    || (self.trigger_level_v - previous_trigger_level).abs() > 1.0e-6;
+                if self.tek_mode && trigger_controls_changed {
+                    self.trigger_update_deadline =
+                        Some(Instant::now() + Duration::from_millis(300));
+                }
                 if trigger_level_response.dragged() || trigger_level_response.changed() {
-                    // Keep showing the line while the user is dragging it.
-                    // After release, it disappears after 700 ms.
                     self.trigger_level_line_until =
                         Instant::now() + Duration::from_millis(700);
                 }
+                if self.tek_mode
+                    && self.trigger_update_deadline
+                        .map(|deadline| Instant::now() >= deadline)
+                        .unwrap_or(false)
+                {
+                    if let Some(tx) = &self.tek_control_tx {
+                        let source = match self.trigger_source {
+                            TriggerSource::Ch1 => acquisition::tek_scope::TriggerSource::Ch1,
+                            TriggerSource::Ch2 => acquisition::tek_scope::TriggerSource::Ch2,
+                        };
+                        let slope = match self.trigger_slope {
+                            TriggerSlope::Rising => acquisition::tek_scope::TriggerSlope::Rising,
+                            TriggerSlope::Falling => acquisition::tek_scope::TriggerSlope::Falling,
+                        };
+                        let mode = match self.trigger_mode {
+                            TriggerMode::Auto => acquisition::tek_scope::TriggerMode::Auto,
+                            TriggerMode::Normal | TriggerMode::Manual => acquisition::tek_scope::TriggerMode::Normal,
+                        };
+                        if tx.send(TekControlCommand::TriggerSettings {
+                            source, slope, mode, level_v: self.trigger_level_v as f64,
+                        }).is_ok() {
+                            self.acquisition_status = "Updating trigger settings; acquisition paused briefly...".into();
+                        } else {
+                            self.acquisition_status = "Trigger settings queue is unavailable.".into();
+                        }
+                    }
+                    self.trigger_update_deadline = None;
+                }
 
                 if ui.button("FORCE TRIGGER").clicked() {
-                    self.run_state = RunState::Single;
-                    self.started_at = Instant::now();
-                    single_requested = true;
+                    if self.tek_mode {
+                        if let Some(tx) = &self.tek_control_tx {
+                            let _ = tx.send(TekControlCommand::ForceTrigger);
+                        }
+                    } else {
+                        self.run_state = RunState::Single;
+                        self.started_at = Instant::now();
+                        single_requested = true;
+                    }
                 }
 
                 ui.add_space(16.0);
@@ -1289,11 +1368,42 @@ impl eframe::App for OscilloscopeApp {
                     TriggerSource::Ch1 => (self.ch1_volts_div, self.ch1_offset_v),
                     TriggerSource::Ch2 => (self.ch2_volts_div, self.ch2_offset_v),
                 };
-                let trigger_display_offset = if self.tek_mode { 0.0 } else { trigger_offset };
+                // Trigger level is expressed relative to the selected channel's
+                // zero reference. Include that channel's POSITION when mapping volts to screen Y.
                 let trigger_y = plot_rect.center().y
-                    - (self.trigger_level_v + trigger_display_offset)
+                    - (self.trigger_level_v + trigger_offset)
                         * (plot_rect.height() / 8.0)
                         / trigger_volts_div.max(0.001);
+
+                // Tektronix-style trigger markers: CH1 on the left, CH2 on the right.
+                // Both triangles point inward toward the waveform area.
+                if self.tek_mode
+                    && trigger_y >= plot_rect.top()
+                    && trigger_y <= plot_rect.bottom()
+                {
+                    let marker_color = match self.trigger_source {
+                        TriggerSource::Ch1 => Color32::from_rgb(255, 230, 0),
+                        TriggerSource::Ch2 => Color32::from_rgb(0, 210, 255),
+                    };
+                    let marker_points = match self.trigger_source {
+                        TriggerSource::Ch1 => vec![
+                            Pos2::new(plot_rect.left() + 1.0, trigger_y),
+                            Pos2::new(plot_rect.left() - 13.0, trigger_y - 8.0),
+                            Pos2::new(plot_rect.left() - 13.0, trigger_y + 8.0),
+                        ],
+                        TriggerSource::Ch2 => vec![
+                            Pos2::new(plot_rect.right() - 1.0, trigger_y),
+                            Pos2::new(plot_rect.right() + 13.0, trigger_y - 8.0),
+                            Pos2::new(plot_rect.right() + 13.0, trigger_y + 8.0),
+                        ],
+                    };
+                    painter.add(egui::Shape::convex_polygon(
+                        marker_points,
+                        marker_color,
+                        Stroke::new(1.0_f32, marker_color),
+                    ));
+                }
+
                 if Instant::now() < self.trigger_level_line_until
                     && trigger_y >= plot_rect.top()
                     && trigger_y <= plot_rect.bottom()

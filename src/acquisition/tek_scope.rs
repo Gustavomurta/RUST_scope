@@ -34,6 +34,58 @@ impl Channel {
         match self { Self::Ch1 => "CH1", Self::Ch2 => "CH2" }
     }
 }
+ 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TriggerSource { Ch1, Ch2 }
+
+impl TriggerSource {
+    fn scpi_name(self) -> &'static str {
+        match self { Self::Ch1 => "CH1", Self::Ch2 => "CH2" }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TriggerSlope { Rising, Falling }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TriggerMode { Auto, Normal }
+
+#[derive(Debug, Clone, Copy)]
+pub struct TriggerSetup {
+    pub source: TriggerSource,
+    pub slope: TriggerSlope,
+    pub mode: TriggerMode,
+    pub level_v: f64,
+}
+
+fn parse_trigger_setup(tmc: &mut Tmc) -> Result<TriggerSetup, TekError> {
+    let source_text = String::from_utf8_lossy(&tmc.query("TRIGGER:MAIN:EDGE:SOURCE?")?).trim().to_ascii_uppercase();
+    let source = match source_text.as_str() {
+        "CH1" => TriggerSource::Ch1,
+        "CH2" => TriggerSource::Ch2,
+        other => return Err(TekError::Parse(format!("unsupported trigger source: {other}"))),
+    };
+    let slope_text = String::from_utf8_lossy(&tmc.query("TRIGGER:MAIN:EDGE:SLOPE?")?).trim().to_ascii_uppercase();
+    let slope = match slope_text.as_str() {
+        "RIS" | "RISE" | "RISING" => TriggerSlope::Rising,
+        "FALL" | "FALLING" => TriggerSlope::Falling,
+        other => return Err(TekError::Parse(format!("unsupported trigger slope: {other}"))),
+    };
+    let mode_text = String::from_utf8_lossy(&tmc.query("TRIGGER:MAIN:MODE?")?).trim().to_ascii_uppercase();
+    let mode = match mode_text.as_str() {
+        "AUTO" => TriggerMode::Auto,
+        "NORM" | "NORMAL" => TriggerMode::Normal,
+        other => return Err(TekError::Parse(format!("unsupported trigger mode: {other}"))),
+    };
+    let level_response = tmc.query("TRIGGER:MAIN:LEVEL?")?;
+    let level_text = String::from_utf8_lossy(&level_response);
+    let level_v = level_text.trim().parse::<f64>().map_err(|e|
+        TekError::Parse(format!("TRIGGER:MAIN:LEVEL? returned {:?}: {e}", level_text.trim())))?;
+    if !level_v.is_finite() {
+        return Err(TekError::Parse(format!("invalid trigger level: {level_v}")));
+    }
+    Ok(TriggerSetup { source, slope, mode, level_v })
+}
 
 #[derive(Debug, Clone)]
 #[allow(dead_code)] // Calibration and preamble fields are intentionally retained for future use.
@@ -320,6 +372,7 @@ pub struct ScopeSetup {
     pub ch2_probe_factor: f64,
     pub ch2_volts_per_div: f64,
     pub ch2_position_div: f64,
+    pub trigger: TriggerSetup,
 }
 
 pub struct TekScope {
@@ -397,6 +450,66 @@ impl TekScope {
         Ok(())
     }
 
+    /// Apply all trigger controls as one transaction while acquisition is stopped.
+    /// The instrument is restarted even when applying or reading back the settings fails.
+    pub fn apply_trigger_settings(
+        &mut self,
+        source: TriggerSource,
+        slope: TriggerSlope,
+        mode: TriggerMode,
+        level_v: f64,
+    ) -> Result<TriggerSetup, TekError> {
+        if !level_v.is_finite() {
+            return Err(TekError::Parse(format!("invalid trigger level: {level_v}")));
+        }
+
+        self.tmc.send_scpi("ACQUIRE:STATE STOP")?;
+        let source_name = source.scpi_name();
+        let slope_name = match slope {
+            TriggerSlope::Rising => "RISE",
+            TriggerSlope::Falling => "FALL",
+        };
+        let mode_name = match mode {
+            TriggerMode::Auto => "AUTO",
+            TriggerMode::Normal => "NORMAL",
+        };
+
+        let apply_result = (|| {
+            // Send each SCPI command as an independent absolute-path message.
+            // This avoids relying on semicolon path continuation behavior in the TBS1062.
+            self.tmc.send_scpi(&format!(":TRIGGER:MAIN:EDGE:SOURCE {source_name}"))?;
+            self.tmc.send_scpi(&format!(":TRIGGER:MAIN:EDGE:SLOPE {slope_name}"))?;
+            self.tmc.send_scpi(&format!(":TRIGGER:MAIN:MODE {mode_name}"))?;
+            self.tmc.send_scpi(&format!(":TRIGGER:MAIN:LEVEL {level_v:.6E}"))?;
+            let actual = parse_trigger_setup(&mut self.tmc)?;
+            if actual.source != source || actual.slope != slope || actual.mode != mode {
+                return Err(TekError::Protocol(format!(
+                    "trigger readback mismatch: requested {:?}/{:?}/{:?}, instrument reports {:?}/{:?}/{:?}",
+                    source, slope, mode, actual.source, actual.slope, actual.mode
+                )));
+            }
+            if let Some(setup) = self.setup_cache.as_mut() {
+                setup.trigger = actual;
+            }
+            Ok(actual)
+        })();
+
+        let restart_result = self.tmc.send_scpi("ACQUIRE:STATE RUN");
+        match (apply_result, restart_result) {
+            (Ok(actual), Ok(())) => Ok(actual),
+            (Err(error), Ok(())) => Err(error),
+            (Ok(_), Err(error)) => Err(error),
+            (Err(error), Err(restart_error)) => Err(TekError::Protocol(format!(
+                "trigger update failed: {error}; acquisition restart failed: {restart_error}"
+            ))),
+        }
+    }
+
+    /// Force the current trigger acquisition, equivalent to the front-panel FORCE button.
+    pub fn force_trigger(&mut self) -> Result<(), TekError> {
+        self.tmc.send_scpi("TRIGGER:FORCE")
+    }
+
     /// Set the TBS1062 horizontal timebase in seconds per division.
     pub fn set_timebase(&mut self, seconds_per_division: f64) -> Result<(), TekError> {
         if !seconds_per_division.is_finite() || seconds_per_division <= 0.0 {
@@ -422,6 +535,7 @@ impl TekScope {
             parse_channel_settings(&self.tmc.query("CH1?")?)?;
         let (ch2_probe_factor, ch2_volts_per_div, ch2_position_div) =
             parse_channel_settings(&self.tmc.query("CH2?")?)?;
+        let trigger = parse_trigger_setup(&mut self.tmc)?;
         let setup = ScopeSetup {
             timebase_s_div,
             ch1_probe_factor,
@@ -430,6 +544,7 @@ impl TekScope {
             ch2_probe_factor,
             ch2_volts_per_div,
             ch2_position_div,
+            trigger,
         };
         self.setup_cache = Some(setup);
         self.ch1_scale_cache = None;
@@ -444,6 +559,7 @@ impl TekScope {
             parse_channel_settings(&self.tmc.query("CH1?")?)?;
         let (ch2_probe_factor, ch2_volts_per_div, ch2_position_div) =
             parse_channel_settings(&self.tmc.query("CH2?")?)?;
+        let trigger = parse_trigger_setup(&mut self.tmc)?;
 
         let setup = self.setup_cache.as_mut().ok_or_else(|| {
             TekError::Protocol("setup cache is not initialized".into())
@@ -460,6 +576,7 @@ impl TekScope {
         setup.ch2_probe_factor = ch2_probe_factor;
         setup.ch2_volts_per_div = ch2_volts_per_div;
         setup.ch2_position_div = ch2_position_div;
+        setup.trigger = trigger;
 
         // VOLTS/DIV and POSITION can both change WFMPre values (especially
         // YOFF). Invalidate the per-channel preamble whenever either changes,
@@ -472,6 +589,13 @@ impl TekScope {
         }
 
         Ok(*setup)
+    }
+
+    /// Return the most recently confirmed setup without issuing USBTMC queries.
+    pub fn cached_setup(&self) -> Result<ScopeSetup, TekError> {
+        self.setup_cache.ok_or_else(|| {
+            TekError::Protocol("setup cache is not initialized".into())
+        })
     }
 
     /// Freeze one acquisition, read CH1 and CH2, then resume RUN.
