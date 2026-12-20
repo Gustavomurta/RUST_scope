@@ -1799,8 +1799,8 @@ fn draw_axis_labels(
     rect: Rect,
     ch1_volts_div: f32,
     ch2_volts_div: f32,
-    _ch1_offset_v: f32,
-    _ch2_offset_v: f32,
+    ch1_offset_v: f32,
+    ch2_offset_v: f32,
     ch1_enabled: bool,
     ch2_enabled: bool,
     view_start_s: f32,
@@ -1847,7 +1847,8 @@ fn draw_axis_labels(
         for i in 0..=8 {
             let y = rect.top() + rect.height() * i as f32 / 8.0;
             // Axis labels describe the voltage at each screen division.
-            let volts = (4.0 - i as f32) * ch1_volts_div;
+            // Convert screen division to the channel's actual voltage, accounting for POSITION.
+            let volts = (4.0 - i as f32) * ch1_volts_div - ch1_offset_v;
             painter.text(
                 Pos2::new(rect.left() - 7.0, y),
                 egui::Align2::RIGHT_CENTER,
@@ -1874,7 +1875,8 @@ fn draw_axis_labels(
 
         for i in 0..=8 {
             let y = rect.top() + rect.height() * i as f32 / 8.0;
-            let volts = (4.0 - i as f32) * ch2_volts_div;
+            // CH2 has its own independent zero reference and vertical position.
+            let volts = (4.0 - i as f32) * ch2_volts_div - ch2_offset_v;
             painter.text(
                 Pos2::new(rect.right() + 7.0, y),
                 egui::Align2::LEFT_CENTER,
