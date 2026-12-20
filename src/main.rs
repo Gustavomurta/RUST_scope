@@ -68,10 +68,6 @@ enum TekControlCommand {
     Timebase(f64),
     ChannelScale(acquisition::tek_scope::Channel, f64),
     ChannelPosition(acquisition::tek_scope::Channel, f64),
-    TriggerSource(acquisition::tek_scope::TriggerSource),
-    TriggerSlope(acquisition::tek_scope::TriggerSlope),
-    TriggerMode(acquisition::tek_scope::TriggerMode),
-    TriggerLevel(f64),
     TriggerSettings {
         source: acquisition::tek_scope::TriggerSource,
         slope: acquisition::tek_scope::TriggerSlope,
@@ -294,22 +290,6 @@ impl OscilloscopeApp {
                                     .map(|setup| { let _ = setup_tx.send(Ok(setup)); })
                                     .map_err(|error| format!("{:?} POSITION readback failed: {error}", channel)))
                         },
-                        TekControlCommand::TriggerSource(value) => scope.set_trigger_source(value)
-                            .map_err(|error| format!("TRIGGER SOURCE command failed: {error}"))
-                            .and_then(|()| scope.read_front_panel_setup().map(|setup| { let _ = setup_tx.send(Ok(setup)); })
-                                .map_err(|error| format!("TRIGGER SOURCE readback failed: {error}"))),
-                        TekControlCommand::TriggerSlope(value) => scope.set_trigger_slope(value)
-                            .map_err(|error| format!("TRIGGER SLOPE command failed: {error}"))
-                            .and_then(|()| scope.read_front_panel_setup().map(|setup| { let _ = setup_tx.send(Ok(setup)); })
-                                .map_err(|error| format!("TRIGGER SLOPE readback failed: {error}"))),
-                        TekControlCommand::TriggerMode(value) => scope.set_trigger_mode(value)
-                            .map_err(|error| format!("TRIGGER MODE command failed: {error}"))
-                            .and_then(|()| scope.read_front_panel_setup().map(|setup| { let _ = setup_tx.send(Ok(setup)); })
-                                .map_err(|error| format!("TRIGGER MODE readback failed: {error}"))),
-                        TekControlCommand::TriggerLevel(value) => scope.set_trigger_level(value)
-                            .map_err(|error| format!("TRIGGER LEVEL command failed: {error}"))
-                            .and_then(|()| scope.read_front_panel_setup().map(|setup| { let _ = setup_tx.send(Ok(setup)); })
-                                .map_err(|error| format!("TRIGGER LEVEL readback failed: {error}"))),
                         TekControlCommand::TriggerSettings { source, slope, mode, level_v } => {
                             scope.apply_trigger_settings(source, slope, mode, level_v)
                                 .map_err(|error| format!("TRIGGER SETTINGS command failed: {error}"))
@@ -1420,7 +1400,7 @@ impl eframe::App for OscilloscopeApp {
                     painter.add(egui::Shape::convex_polygon(
                         marker_points,
                         marker_color,
-                        Stroke::new(1.0, marker_color),
+                        Stroke::new(1.0_f32, marker_color),
                     ));
                 }
 
