@@ -207,9 +207,9 @@ fn parse_channel_settings(bytes: &[u8]) -> Result<(f64, f64, f64), TekError> {
             for field in trimmed.split(';') {
                 let field = field.trim();
                 let upper = field.to_ascii_uppercase();
-                if upper == key || upper.starts_with(&format!("{key} ")) || upper.starts_with(&format!("{key}=")) {
+                if upper == key || upper.starts_with(&format!("{key} ")) || upper.starts_with(&format!("{key}=")) || upper.starts_with(&format!("{key}:")) {
                     let tail = field[key.len()..].trim_start();
-                    let tail = tail.strip_prefix('=').unwrap_or(tail).trim_start();
+                    let tail = tail.strip_prefix('=').or_else(|| tail.strip_prefix(':')).unwrap_or(tail).trim_start();
                     let token: String = tail.chars()
                         .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '+' | '-' | 'E' | 'e'))
                         .collect();
@@ -546,6 +546,16 @@ mod tests {
         assert!((probe - 10.0).abs() < 1e-12);
         assert!((scale - 2.0).abs() < 1e-12);
         assert!((position - 1.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn parses_channel_settings_verbose_colon_syntax() {
+        let (probe, scale, position) = parse_channel_settings(
+            b"PROBE: 100;CURRENTPROBE: 100;SCALE: 5.0E-1;POSITION: -1.0E0;COUPLING: DC"
+        ).unwrap();
+        assert!((probe - 100.0).abs() < 1e-12);
+        assert!((scale - 0.5).abs() < 1e-12);
+        assert!((position + 1.0).abs() < 1e-12);
     }
 
     #[test]
