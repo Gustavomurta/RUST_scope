@@ -290,7 +290,7 @@ fn acquire_on_session(
     // TekScope's Wireshark trace uses SRI (signed integer), WIDTH 1.
     // Interpret each byte as an i8; treating it as u8 creates a 128-count
     // discontinuity at the sign boundary and produces false spikes/noise.
-    let samples_v = raw.iter().map(|&sample| {
+    let samples_v: Vec<f32> = raw.iter().map(|&sample| {
         ((sample as i8 as f64 - scale.y_offset) * scale.y_multiplier + scale.y_zero) as f32
     }).collect();
     if timing_trace_enabled() {
