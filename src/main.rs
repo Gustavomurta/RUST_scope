@@ -275,7 +275,7 @@ impl OscilloscopeApp {
                 if records.is_empty() { break; }
                 // Poll probe attenuation on the same USBTMC session without invalidating WFMPre caches.
                 if last_probe_poll.elapsed() >= Duration::from_secs(1) {
-                    if let Ok(setup) = scope.read_probe_factors() {
+                    if let Ok(setup) = scope.read_front_panel_setup() {
                         let _ = setup_tx.send(Ok(setup));
                     }
                     last_probe_poll = Instant::now();
