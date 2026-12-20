@@ -269,8 +269,13 @@ impl OscilloscopeApp {
                             .map_err(|error| format!("TIMEBASE command failed: {error}")),
                         TekControlCommand::ChannelScale(channel, value) => scope.set_channel_scale(channel, value)
                             .map_err(|error| format!("{:?} VOLTS/DIV command failed: {error}", channel)),
-                        TekControlCommand::ChannelPosition(channel, value) => scope.set_channel_position(channel, value)
-                            .map_err(|error| format!("{:?} POSITION command failed: {error}", channel)),
+                        TekControlCommand::ChannelPosition(channel, value) => {
+                            scope.set_channel_position(channel, value)
+                                .map_err(|error| format!("{:?} POSITION command failed: {error}", channel))
+                                .and_then(|()| scope.read_front_panel_setup()
+                                    .map(|setup| { let _ = setup_tx.send(Ok(setup)); })
+                                    .map_err(|error| format!("{:?} POSITION readback failed: {error}", channel)))
+                        },
                     };
                     if let Err(message) = result {
                         let _ = tx.send(Err(message));
@@ -611,9 +616,14 @@ impl eframe::App for OscilloscopeApp {
                     }
                     let mut position = if self.ch1_volts_div > 0.0 { self.ch1_offset_v / self.ch1_volts_div } else { 0.0 };
                     if ui.add(egui::Slider::new(&mut position, -4.0..=4.0).text("Position (div)")).changed() {
-                        self.ch1_offset_v = position * self.ch1_volts_div;
                         if let Some(control) = &self.tek_control_tx {
-                            let _ = control.send(TekControlCommand::ChannelPosition(acquisition::tek_scope::Channel::Ch1, position as f64));
+                            if control.send(TekControlCommand::ChannelPosition(acquisition::tek_scope::Channel::Ch1, position as f64)).is_ok() {
+                                self.acquisition_status = "CH1 POSITION sent; waiting for TBS1062 readback...".into();
+                            } else {
+                                self.acquisition_status = "CH1 POSITION command queue is unavailable.".into();
+                            }
+                        } else {
+                            self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into();
                         }
                     }
                 } else {
@@ -651,9 +661,14 @@ impl eframe::App for OscilloscopeApp {
                     }
                     let mut position = if self.ch2_volts_div > 0.0 { self.ch2_offset_v / self.ch2_volts_div } else { 0.0 };
                     if ui.add(egui::Slider::new(&mut position, -4.0..=4.0).text("Position (div)")).changed() {
-                        self.ch2_offset_v = position * self.ch2_volts_div;
                         if let Some(control) = &self.tek_control_tx {
-                            let _ = control.send(TekControlCommand::ChannelPosition(acquisition::tek_scope::Channel::Ch2, position as f64));
+                            if control.send(TekControlCommand::ChannelPosition(acquisition::tek_scope::Channel::Ch2, position as f64)).is_ok() {
+                                self.acquisition_status = "CH2 POSITION sent; waiting for TBS1062 readback...".into();
+                            } else {
+                                self.acquisition_status = "CH2 POSITION command queue is unavailable.".into();
+                            }
+                        } else {
+                            self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into();
                         }
                     }
                 } else {
@@ -1391,7 +1406,7 @@ impl eframe::App for OscilloscopeApp {
                     draw_captured_wave(
                         &painter, plot_rect, CH1_COLOR,
                         self.ch1_volts_div,
-                        self.ch1_offset_v,
+                        if self.tek_mode { 0.0 } else { self.ch1_offset_v },
                         &self.ch1_samples,
                         self.ch1_sample_rate_hz,
                         view_start_s,
@@ -1402,7 +1417,7 @@ impl eframe::App for OscilloscopeApp {
                     draw_captured_wave(
                         &painter, plot_rect, CH2_COLOR,
                         self.ch2_volts_div,
-                        self.ch2_offset_v,
+                        if self.tek_mode { 0.0 } else { self.ch2_offset_v },
                         &self.ch2_samples,
                         self.ch2_sample_rate_hz,
                         view_start_s,
@@ -1827,7 +1842,7 @@ fn draw_axis_labels(
         for i in 0..=8 {
             let y = rect.top() + rect.height() * i as f32 / 8.0;
             // Axis labels describe the voltage at each screen division.
-            let volts = (4.0 - i as f32) * ch1_volts_div - ch1_offset_v;
+            let volts = (4.0 - i as f32) * ch1_volts_div;
             painter.text(
                 Pos2::new(rect.left() - 7.0, y),
                 egui::Align2::RIGHT_CENTER,
@@ -1854,7 +1869,7 @@ fn draw_axis_labels(
 
         for i in 0..=8 {
             let y = rect.top() + rect.height() * i as f32 / 8.0;
-            let volts = (4.0 - i as f32) * ch2_volts_div - ch2_offset_v;
+            let volts = (4.0 - i as f32) * ch2_volts_div;
             painter.text(
                 Pos2::new(rect.right() + 7.0, y),
                 egui::Align2::LEFT_CENTER,
