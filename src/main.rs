@@ -338,10 +338,6 @@ impl eframe::App for OscilloscopeApp {
             Some(Ok(Err(error))) => {
                 self.acquisition_status = format!("Tektronix setup query failed: {error}");
                 self.tek_setup_rx = None;
-                if self.tek_autostart_pending {
-                    self.tek_autostart_pending = false;
-                    self.start_tek_worker(true);
-                }
             }
             Some(Err(TryRecvError::Disconnected)) => {
                 self.acquisition_status = "Tektronix setup query worker disconnected".into();
