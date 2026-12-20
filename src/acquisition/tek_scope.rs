@@ -53,6 +53,8 @@ pub struct Waveform {
     pub position_div: f64,
     /// Main horizontal timebase queried from the oscilloscope (seconds/division).
     pub timebase_s_div: f64,
+    /// Probe attenuation factor read from the TBS1062 front panel.
+    pub probe_factor: f64,
     pub channel: Channel,
 }
 
@@ -246,6 +248,7 @@ fn acquire_on_session(
     timebase_s_div: f64,
     volts_per_div: f64,
     position_div: f64,
+    probe_factor: f64,
     cached_scale: Option<Scale>,
 ) -> Result<(Waveform, Scale), TekError> {
     let channel_started = Instant::now();
@@ -281,7 +284,7 @@ fn acquire_on_session(
     let waveform = Waveform {
         samples_v, x_increment_s: scale.x_increment, x_zero_s: scale.x_zero,
         y_multiplier: scale.y_multiplier, y_zero: scale.y_zero, y_offset: scale.y_offset,
-        volts_per_div, position_div, timebase_s_div, channel,
+        volts_per_div, position_div, timebase_s_div, probe_factor, channel,
     };
     Ok((waveform, scale))
 }
@@ -408,6 +411,19 @@ impl TekScope {
         Ok(setup)
     }
 
+    /// Poll both probe attenuation factors without invalidating waveform preamble caches.
+    /// Called periodically by the acquisition worker while RUN is active.
+    pub fn read_probe_factors(&mut self) -> Result<ScopeSetup, TekError> {
+        let (ch1_probe_factor, _, _) = parse_channel_settings(&self.tmc.query("CH1?")?)?;
+        let (ch2_probe_factor, _, _) = parse_channel_settings(&self.tmc.query("CH2?")?)?;
+        let setup = self.setup_cache.as_mut().ok_or_else(|| {
+            TekError::Protocol("setup cache is not initialized".into())
+        })?;
+        setup.ch1_probe_factor = ch1_probe_factor;
+        setup.ch2_probe_factor = ch2_probe_factor;
+        Ok(*setup)
+    }
+
     /// Freeze one acquisition, read CH1 and CH2, then resume RUN.
     /// Both records belong to the same frozen instrument acquisition.
     pub fn acquire_pair(&mut self) -> Result<Vec<Waveform>, TekError> {
@@ -421,13 +437,13 @@ impl TekScope {
             let (ch1, ch1_scale) = acquire_on_session(
                 &mut self.tmc, Channel::Ch1, setup.timebase_s_div,
                 setup.ch1_volts_per_div, setup.ch1_position_div,
-                self.ch1_scale_cache.clone(),
+                setup.ch1_probe_factor, self.ch1_scale_cache.clone(),
             )?;
             self.ch1_scale_cache = Some(ch1_scale);
             let (ch2, ch2_scale) = acquire_on_session(
                 &mut self.tmc, Channel::Ch2, setup.timebase_s_div,
                 setup.ch2_volts_per_div, setup.ch2_position_div,
-                self.ch2_scale_cache.clone(),
+                setup.ch2_probe_factor, self.ch2_scale_cache.clone(),
             )?;
             self.ch2_scale_cache = Some(ch2_scale);
             Ok(vec![ch1, ch2])
@@ -457,7 +473,9 @@ impl TekScope {
         };
         let (waveform, scale) = acquire_on_session(
             &mut self.tmc, channel, setup.timebase_s_div,
-            volts_per_div, position_div, cached_scale,
+            volts_per_div, position_div,
+            match channel { Channel::Ch1 => setup.ch1_probe_factor, Channel::Ch2 => setup.ch2_probe_factor },
+            cached_scale,
         )?;
         match channel {
             Channel::Ch1 => self.ch1_scale_cache = Some(scale),
