@@ -239,19 +239,34 @@ impl OscilloscopeApp {
         // A one-record buffer prevents acquisition from building an unbounded
         // backlog when the UI redraw rate is slower than the instrument.
         let (tx, rx) = mpsc::sync_channel(1);
+        let (setup_tx, setup_rx) = mpsc::sync_channel(1);
         let (control_tx, control_rx) = mpsc::channel::<TekControlCommand>();
         let keep_running = Arc::new(AtomicBool::new(true));
         let worker_flag = Arc::clone(&keep_running);
         let selected_channel = self.tek_channel;
         let both_channels = self.tek_both_channels;
         thread::spawn(move || {
-            // Keep one WinUSB/USBTMC session open for the entire RUN/SINGLE task.
-            // This avoids device enumeration, open and interface-claim overhead
-            // on every waveform.
+            // Open one persistent WinUSB/USBTMC session for setup and acquisition.
+            // This avoids opening the instrument once for setup and a second time
+            // for the first waveform.
             let mut scope = match acquisition::tek_scope::TekScope::connect() {
                 Ok(scope) => scope,
-                Err(error) => { let _ = tx.send(Err(error.to_string())); return; }
+                Err(error) => {
+                    let message = error.to_string();
+                    let _ = setup_tx.send(Err(message.clone()));
+                    let _ = tx.send(Err(message));
+                    return;
+                }
             };
+            match scope.read_setup() {
+                Ok(setup) => { let _ = setup_tx.send(Ok(setup)); }
+                Err(error) => {
+                    let message = error.to_string();
+                    let _ = setup_tx.send(Err(message.clone()));
+                    let _ = tx.send(Err(message));
+                    return;
+                }
+            }
             loop {
                 if !worker_flag.load(Ordering::Relaxed) { break; }
                 while let Ok(command) = control_rx.try_recv() {
@@ -284,6 +299,7 @@ impl OscilloscopeApp {
             }
         });
         self.tek_rx = Some(rx);
+        self.tek_setup_rx = Some(setup_rx);
         self.tek_continue = Some(keep_running);
         self.tek_control_tx = Some(control_tx);
         self.tek_acquiring = true;
@@ -317,10 +333,7 @@ impl eframe::App for OscilloscopeApp {
                     setup.ch2_volts_per_div, setup.ch2_position_div,
                 );
                 self.tek_setup_rx = None;
-                if self.tek_autostart_pending {
-                    self.tek_autostart_pending = false;
-                    self.start_tek_worker(true);
-                }
+
             }
             Some(Ok(Err(error))) => {
                 self.acquisition_status = format!("Tektronix setup query failed: {error}");
@@ -397,7 +410,8 @@ impl eframe::App for OscilloscopeApp {
                 self.tek_control_tx = None;
                 self.tek_acquiring = false;
                 if self.tek_mode && self.tek_autostart_pending {
-                    self.start_tek_setup_refresh();
+                    self.tek_autostart_pending = false;
+                    self.start_tek_worker(true);
                 } else if self.run_state == RunState::Running && self.tek_mode {
                     self.run_state = RunState::Stopped;
                 }
@@ -543,12 +557,13 @@ impl eframe::App for OscilloscopeApp {
                             self.ch1_enabled = true;
                             self.ch2_enabled = true;
                             self.tek_both_channels = true;
-                            self.tek_autostart_pending = true;
                             if self.tek_acquiring {
+                                self.tek_autostart_pending = true;
                                 if let Some(flag) = &self.tek_continue { flag.store(false, Ordering::Relaxed); }
                                 self.acquisition_status = "Waiting for the previous USB acquisition to stop...".into();
                             } else {
-                                self.start_tek_setup_refresh();
+                                self.tek_autostart_pending = false;
+                                self.start_tek_worker(true);
                             }
                         } else {
                             self.tek_autostart_pending = false;
