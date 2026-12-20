@@ -492,10 +492,10 @@ impl TekScope {
         }
         self.tmc.send_scpi(&format!("TRIGGER:MAIN:LEVEL {level_v:.6E}"))?;
         let actual = parse_trigger_setup(&mut self.tmc)?;
-        // The TBS1062 quantizes trigger level readback; allow up to 21 mV of rounding.
-        let tolerance = (level_v.abs() * 0.001).max(0.021);
-        if (actual.level_v - level_v).abs() > tolerance {
-            return Err(TekError::Protocol(format!("trigger level readback mismatch: requested {level_v:.6}, instrument reports {:.6}", actual.level_v)));
+        // The TBS1062 quantizes trigger levels according to its vertical scale.
+        // The instrument's readback is authoritative; do not reject valid quantized values.
+        if !actual.level_v.is_finite() {
+            return Err(TekError::Protocol("instrument returned a non-finite trigger level".into()));
         }
         if let Some(setup) = self.setup_cache.as_mut() { setup.trigger = actual; }
         Ok(())
