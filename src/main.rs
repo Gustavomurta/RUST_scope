@@ -559,6 +559,13 @@ impl eframe::App for OscilloscopeApp {
                     }
                 }
                 ui.weak(&self.acquisition_status);
+                if self.tek_mode {
+                    let refresh_enabled = !self.tek_acquiring && self.tek_setup_rx.is_none();
+                    if ui.add_enabled(refresh_enabled, egui::Button::new("Refresh setup from scope")).clicked() {
+                        self.start_tek_setup_refresh();
+                    }
+                    ui.weak("Stop acquisition before refreshing. Front-panel changes are not polled during RUN, to preserve acquisition speed.");
+                }
                 ui.add_space(12.0);
                 ui.heading("CHANNELS");
                 ui.separator();
