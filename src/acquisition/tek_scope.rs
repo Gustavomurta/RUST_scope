@@ -266,11 +266,23 @@ fn acquire_on_session(
             parse_preamble(&preamble)?
         }
     };
+    if timing_trace_enabled() {
+        eprintln!(
+            "[WFMPre] {:?}: points={} YMULT={:.9e} YZERO={:.9e} YOFF={:.6}",
+            channel, scale.points, scale.y_multiplier, scale.y_zero, scale.y_offset
+        );
+    }
     let curve_started = Instant::now();
     let raw_response = tmc.query("CURVE?")?;
     let raw = parse_ieee_block(&raw_response)?;
     if timing_trace_enabled() {
-        eprintln!("[USBTMC timing] {:?} CURVE payload: {} samples, {:.3} ms; channel total: {:.3} ms", channel, raw.len(), curve_started.elapsed().as_secs_f64() * 1000.0, channel_started.elapsed().as_secs_f64() * 1000.0);
+        let (raw_min, raw_max) = raw.iter().map(|&v| v as i8 as i16)
+            .fold((i16::MAX, i16::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        eprintln!(
+            "[USBTMC timing] {:?} CURVE payload: {} samples, {:.3} ms; signed raw range={}..{}; channel total: {:.3} ms",
+            channel, raw.len(), curve_started.elapsed().as_secs_f64() * 1000.0,
+            raw_min, raw_max, channel_started.elapsed().as_secs_f64() * 1000.0
+        );
     }
     if raw.len() != scale.points {
         return Err(TekError::Parse(format!("preamble reports {} points, but CURVE? returned {}", scale.points, raw.len())));
@@ -281,6 +293,14 @@ fn acquire_on_session(
     let samples_v = raw.iter().map(|&sample| {
         ((sample as i8 as f64 - scale.y_offset) * scale.y_multiplier + scale.y_zero) as f32
     }).collect();
+    if timing_trace_enabled() {
+        let (volts_min, volts_max) = samples_v.iter().copied()
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        eprintln!(
+            "[WAVEFORM] {:?}: volts range={:.6}..{:.6} V; front-panel scale={:.6} V/div position={:+.4} div",
+            channel, volts_min, volts_max, volts_per_div, position_div
+        );
+    }
     let waveform = Waveform {
         samples_v, x_increment_s: scale.x_increment, x_zero_s: scale.x_zero,
         y_multiplier: scale.y_multiplier, y_zero: scale.y_zero, y_offset: scale.y_offset,
