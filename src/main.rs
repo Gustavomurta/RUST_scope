@@ -1662,7 +1662,7 @@ fn draw_captured_wave(
     rect: Rect,
     color: Color32,
     volts_div: f32,
-    _offset_v: f32,
+    position_v: f32,
     samples: &[f32],
     sample_rate_hz: f32,
     view_start_s: f32,
@@ -1676,14 +1676,13 @@ fn draw_captured_wave(
     let record_duration_s = samples.len() as f32 / sample_rate_hz;
     let visible_span = visible_time_span_s.clamp(0.000_001, record_duration_s);
     let view_start_s = view_start_s.clamp(0.0, (record_duration_s - visible_span).max(0.0));
-    // WFMPre YZERO/YOFF already convert the acquired samples to the
-    // channel's displayed voltage reference. Keep 0 V at the plot center;
-    // do not apply POSITION a second time to the waveform.
+    // WFMPre converts ADC samples to volts; POSITION is a separate
+    // display translation. Positive POSITION moves the trace upward.
     let pixels_per_div = rect.height() / 8.0;
     let volts_per_div = volts_div.max(0.001);
     let center_y = rect.center().y;
     let volts_to_screen_y = |volts: f32| {
-        center_y - (volts / volts_per_div) * pixels_per_div
+        center_y - ((volts + position_v) / volts_per_div) * pixels_per_div
     };
     let stroke = Stroke::new(1.5_f32, color);
     let mut previous: Option<Pos2> = None;
@@ -1780,8 +1779,8 @@ fn draw_axis_labels(
     rect: Rect,
     ch1_volts_div: f32,
     ch2_volts_div: f32,
-    _ch1_offset_v: f32,
-    _ch2_offset_v: f32,
+    ch1_offset_v: f32,
+    ch2_offset_v: f32,
     ch1_enabled: bool,
     ch2_enabled: bool,
     view_start_s: f32,
@@ -1827,7 +1826,8 @@ fn draw_axis_labels(
 
         for i in 0..=8 {
             let y = rect.top() + rect.height() * i as f32 / 8.0;
-            let volts = (4.0 - i as f32) * ch1_volts_div;
+            // Axis labels describe the voltage at each screen division.
+            let volts = (4.0 - i as f32) * ch1_volts_div - ch1_offset_v;
             painter.text(
                 Pos2::new(rect.left() - 7.0, y),
                 egui::Align2::RIGHT_CENTER,
@@ -1854,7 +1854,7 @@ fn draw_axis_labels(
 
         for i in 0..=8 {
             let y = rect.top() + rect.height() * i as f32 / 8.0;
-            let volts = (4.0 - i as f32) * ch2_volts_div;
+            let volts = (4.0 - i as f32) * ch2_volts_div - ch2_offset_v;
             painter.text(
                 Pos2::new(rect.right() + 7.0, y),
                 egui::Align2::LEFT_CENTER,
