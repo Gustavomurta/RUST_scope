@@ -1086,7 +1086,8 @@ impl eframe::App for OscilloscopeApp {
                         } else {
                             (self.ch1_volts_div, self.ch1_offset_v)
                         };
-                        let offset_v = if self.tek_mode { 0.0 } else { channel_position_v };
+                        // Use the same channel POSITION reference as the rendered C/D lines.
+                            let offset_v = channel_position_v;
                         let ppv = (plot_rect.height() / 8.0) / volts_div.max(0.001);
                         let y_c = plot_rect.center().y
                             - (self.cursor_c_v + offset_v) * ppv;
@@ -1135,7 +1136,8 @@ impl eframe::App for OscilloscopeApp {
                             } else {
                                 (self.ch1_volts_div, self.ch1_offset_v)
                             };
-                            let offset_v = if self.tek_mode { 0.0 } else { channel_position_v };
+                            // Use the same channel POSITION reference as the rendered C/D lines.
+                            let offset_v = channel_position_v;
                             let ppv = (plot_rect.height() / 8.0) / volts_div.max(0.001);
                             let y_c = plot_rect.center().y - (self.cursor_c_v + offset_v) * ppv;
                             let y_d = plot_rect.center().y - (self.cursor_d_v + offset_v) * ppv;
@@ -1202,7 +1204,8 @@ impl eframe::App for OscilloscopeApp {
                             } else {
                                 (self.ch1_volts_div, self.ch1_offset_v)
                             };
-                            let offset_v = if self.tek_mode { 0.0 } else { channel_position_v };
+                            // Use the same channel POSITION reference as the rendered C/D lines.
+                            let offset_v = channel_position_v;
                             let pixels_per_volt =
                                 (plot_rect.height() / 8.0) / volts_div.max(0.001);
                             let cursor_voltage =
