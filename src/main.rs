@@ -76,6 +76,9 @@ struct OscilloscopeApp {
     ch2_enabled: bool,
     ch1_volts_div: f32,
     ch2_volts_div: f32,
+    // Probe attenuation factors reported by the TBS1062 (e.g. 1, 10, 100).
+    ch1_probe_factor: f32,
+    ch2_probe_factor: f32,
     // Independent vertical offset for each channel, in volts.
     ch1_offset_v: f32,
     ch2_offset_v: f32,
@@ -141,6 +144,8 @@ impl Default for OscilloscopeApp {
             ch2_enabled: true,
             ch1_volts_div: 2.0,
             ch2_volts_div: 2.0,
+            ch1_probe_factor: 1.0,
+            ch2_probe_factor: 1.0,
             ch1_offset_v: 0.0,
             ch2_offset_v: 0.0,
             drag_channel: None,
@@ -300,8 +305,10 @@ impl eframe::App for OscilloscopeApp {
         match setup_received {
             Some(Ok(Ok(setup))) => {
                 self.timebase_ms_div = (setup.timebase_s_div * 1000.0) as f32;
+                self.ch1_probe_factor = setup.ch1_probe_factor as f32;
                 self.ch1_volts_div = setup.ch1_volts_per_div as f32;
                 self.ch1_offset_v = (setup.ch1_position_div * setup.ch1_volts_per_div) as f32;
+                self.ch2_probe_factor = setup.ch2_probe_factor as f32;
                 self.ch2_volts_div = setup.ch2_volts_per_div as f32;
                 self.ch2_offset_v = (setup.ch2_position_div * setup.ch2_volts_per_div) as f32;
                 self.acquisition_status = format!(
@@ -1423,14 +1430,14 @@ impl eframe::App for OscilloscopeApp {
                         format!("{:.3} us/div", self.timebase_ms_div * 1000.0)
                     };
                     let line1 = format!(
-                        "TEKTRONIX TBS1062   |   TIMEBASE: {}   |   CH1: {:.4} V/div  POS: {:+.3} div   |   CH2: {:.4} V/div  POS: {:+.3} div",
-                        timebase, self.ch1_volts_div,
+                        "TEKTRONIX TBS1062   |   TIMEBASE: {}   |   CH1: {:.4} V/div  PROBE: {:.0}X  POS: {:+.3} div   |   CH2: {:.4} V/div  PROBE: {:.0}X  POS: {:+.3} div",
+                        timebase, self.ch1_volts_div, self.ch1_probe_factor,
                         if self.ch1_volts_div > 0.0 { self.ch1_offset_v / self.ch1_volts_div } else { 0.0 },
-                        self.ch2_volts_div,
+                        self.ch2_volts_div, self.ch2_probe_factor,
                         if self.ch2_volts_div > 0.0 { self.ch2_offset_v / self.ch2_volts_div } else { 0.0 },
                     );
                     let line2 = format!(
-                        "POINTS: CH1 {}  CH2 {}   |   SAMPLE RATE: CH1 {:.3} MS/s  CH2 {:.3} MS/s   |   ACQUIRED: {}   |   Coupling / probe / trigger: not queried by this version",
+                        "POINTS: CH1 {}  CH2 {}   |   SAMPLE RATE: CH1 {:.3} MS/s  CH2 {:.3} MS/s   |   ACQUIRED: {}",
                         self.ch1_samples.len(), self.ch2_samples.len(),
                         self.ch1_sample_rate_hz / 1_000_000.0,
                         self.ch2_sample_rate_hz / 1_000_000.0,
