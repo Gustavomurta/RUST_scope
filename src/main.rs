@@ -1406,7 +1406,7 @@ impl eframe::App for OscilloscopeApp {
                     draw_captured_wave(
                         &painter, plot_rect, CH1_COLOR,
                         self.ch1_volts_div,
-                        if self.tek_mode { 0.0 } else { self.ch1_offset_v },
+                        self.ch1_offset_v,
                         &self.ch1_samples,
                         self.ch1_sample_rate_hz,
                         view_start_s,
@@ -1417,7 +1417,7 @@ impl eframe::App for OscilloscopeApp {
                     draw_captured_wave(
                         &painter, plot_rect, CH2_COLOR,
                         self.ch2_volts_div,
-                        if self.tek_mode { 0.0 } else { self.ch2_offset_v },
+                        self.ch2_offset_v,
                         &self.ch2_samples,
                         self.ch2_sample_rate_hz,
                         view_start_s,
