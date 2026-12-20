@@ -182,44 +182,52 @@ fn open_tmc() -> Result<Tmc, TekError> {
     Ok(Tmc { reader, writer, tag: 0 })
 }
 
-fn parse_channel_settings(bytes: &[u8]) -> Result<(f64, f64), TekError> {
+fn parse_channel_settings(bytes: &[u8]) -> Result<(f64, f64, f64), TekError> {
     let text = String::from_utf8_lossy(bytes);
     let trimmed = text.trim();
 
-    // With HEADER OFF and VERBOSE OFF, the TBS1062 answers CHx? with
-    // a positional list: PROBE;CURRENTPROBE;SCALE;POSITION;
-    // COUPLING;BANDWIDTH;INVERT;YUNIT.
+    // With HEADER OFF and VERBOSE OFF, CHx? returns:
+    // PROBE;CURRENTPROBE;SCALE;POSITION;COUPLING;BANDWIDTH;INVERT;YUNIT.
     // Example: 1.0E1;1.0E1;5.0E0;2.0E0;DC;OFF;OFF;"V"
     let fields: Vec<&str> = trimmed.split(';').map(str::trim).collect();
-    let (scale, position) = if fields.len() >= 4
+    let (probe_factor, scale, position) = if fields.len() >= 4
+        && fields[0].parse::<f64>().is_ok()
         && fields[2].parse::<f64>().is_ok()
         && fields[3].parse::<f64>().is_ok()
     {
-        (fields[2].parse::<f64>().unwrap(), fields[3].parse::<f64>().unwrap())
+        (
+            fields[0].parse::<f64>().unwrap(),
+            fields[2].parse::<f64>().unwrap(),
+            fields[3].parse::<f64>().unwrap(),
+        )
     } else {
-        // Compatibility with VERBOSE responses, which include
-        // the SCALE and POSITION field names.
-        let upper = trimmed.to_ascii_uppercase();
+        // VERBOSE responses use named fields. Match complete field names so
+        // PROBE does not accidentally match CURRENTPROBE.
         let get = |key: &str| -> Result<f64, TekError> {
-            let at = upper.find(key)
-                .ok_or_else(|| TekError::Parse(format!("CHx? response is missing {key}: {trimmed}")))?
-                + key.len();
-            let tail = trimmed[at..].trim_start();
-            let tail = tail.strip_prefix('=').unwrap_or(tail).trim_start();
-            let tail = tail.strip_prefix(' ').unwrap_or(tail).trim_start();
-            let token: String = tail.chars()
-                .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '+' | '-' | 'E' | 'e'))
-                .collect();
-            token.parse::<f64>()
-                .map_err(|e| TekError::Parse(format!("{key}: {e}; response: {trimmed}")))
+            for field in trimmed.split(';') {
+                let field = field.trim();
+                let upper = field.to_ascii_uppercase();
+                if upper == key || upper.starts_with(&format!("{key} ")) || upper.starts_with(&format!("{key}=")) {
+                    let tail = field[key.len()..].trim_start();
+                    let tail = tail.strip_prefix('=').unwrap_or(tail).trim_start();
+                    let token: String = tail.chars()
+                        .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '+' | '-' | 'E' | 'e'))
+                        .collect();
+                    return token.parse::<f64>()
+                        .map_err(|e| TekError::Parse(format!("{key}: {e}; response: {trimmed}")));
+                }
+            }
+            Err(TekError::Parse(format!("CHx? response is missing {key}: {trimmed}")))
         };
-        (get("SCALE")?, get("POSITION")?)
+        (get("PROBE")?, get("SCALE")?, get("POSITION")?)
     };
 
-    if !scale.is_finite() || scale <= 0.0 || !position.is_finite() {
-        return Err(TekError::Parse(format!("invalid SCALE/POSITION: {trimmed}")));
+    if !probe_factor.is_finite() || probe_factor <= 0.0
+        || !scale.is_finite() || scale <= 0.0 || !position.is_finite()
+    {
+        return Err(TekError::Parse(format!("invalid PROBE/SCALE/POSITION: {trimmed}")));
     }
-    Ok((scale, position))
+    Ok((probe_factor, scale, position))
 }
 
 fn parse_scpi_number(bytes: &[u8], command: &str) -> Result<f64, TekError> {
@@ -283,8 +291,10 @@ fn acquire_on_session(
 #[derive(Debug, Clone, Copy)]
 pub struct ScopeSetup {
     pub timebase_s_div: f64,
+    pub ch1_probe_factor: f64,
     pub ch1_volts_per_div: f64,
     pub ch1_position_div: f64,
+    pub ch2_probe_factor: f64,
     pub ch2_volts_per_div: f64,
     pub ch2_position_div: f64,
 }
@@ -379,14 +389,16 @@ impl TekScope {
             &self.tmc.query("HORIZONTAL:MAIN:SCALE?")?,
             "HORIZONTAL:MAIN:SCALE?",
         )?;
-        let (ch1_volts_per_div, ch1_position_div) =
+        let (ch1_probe_factor, ch1_volts_per_div, ch1_position_div) =
             parse_channel_settings(&self.tmc.query("CH1?")?)?;
-        let (ch2_volts_per_div, ch2_position_div) =
+        let (ch2_probe_factor, ch2_volts_per_div, ch2_position_div) =
             parse_channel_settings(&self.tmc.query("CH2?")?)?;
         let setup = ScopeSetup {
             timebase_s_div,
+            ch1_probe_factor,
             ch1_volts_per_div,
             ch1_position_div,
+            ch2_probe_factor,
             ch2_volts_per_div,
             ch2_position_div,
         };
@@ -530,16 +542,18 @@ mod tests {
 
     #[test]
     fn parses_channel_scale_and_position_verbose() {
-        let (scale, position) = parse_channel_settings(b"CH1:SCALE 2.0E0;POSITION 1.5E0;COUPLING DC").unwrap();
+        let (probe, scale, position) = parse_channel_settings(b"PROBE 10;CURRENTPROBE 10;SCALE 2.0E0;POSITION 1.5E0;COUPLING DC").unwrap();
+        assert!((probe - 10.0).abs() < 1e-12);
         assert!((scale - 2.0).abs() < 1e-12);
         assert!((position - 1.5).abs() < 1e-12);
     }
 
     #[test]
     fn parses_channel_query_compact_response() {
-        let (scale, position) = parse_channel_settings(
+        let (probe, scale, position) = parse_channel_settings(
             b"1.0E1;1.0E1;5.0E0;2.0E0;DC;OFF;OFF;\"V\""
         ).unwrap();
+        assert!((probe - 10.0).abs() < 1e-12);
         assert!((scale - 5.0).abs() < 1e-12);
         assert!((position - 2.0).abs() < 1e-12);
     }
