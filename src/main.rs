@@ -1367,14 +1367,15 @@ impl eframe::App for OscilloscopeApp {
                     TriggerSource::Ch1 => (self.ch1_volts_div, self.ch1_offset_v),
                     TriggerSource::Ch2 => (self.ch2_volts_div, self.ch2_offset_v),
                 };
-                let trigger_display_offset = if self.tek_mode { 0.0 } else { trigger_offset };
+                // Trigger level is expressed relative to the selected channel's
+                // zero reference. Include that channel's POSITION when mapping volts to screen Y.
                 let trigger_y = plot_rect.center().y
-                    - (self.trigger_level_v + trigger_display_offset)
+                    - (self.trigger_level_v + trigger_offset)
                         * (plot_rect.height() / 8.0)
                         / trigger_volts_div.max(0.001);
 
-                // Tektronix-style trigger position marker at the right graticule edge.
-                // CH1 uses yellow; CH2 uses cyan/blue. The tip points into the waveform area.
+                // Tektronix-style trigger markers: CH1 on the left, CH2 on the right.
+                // Both triangles point inward toward the waveform area.
                 if self.tek_mode
                     && trigger_y >= plot_rect.top()
                     && trigger_y <= plot_rect.bottom()
@@ -1383,12 +1384,20 @@ impl eframe::App for OscilloscopeApp {
                         TriggerSource::Ch1 => Color32::from_rgb(255, 230, 0),
                         TriggerSource::Ch2 => Color32::from_rgb(0, 210, 255),
                     };
-                    painter.add(egui::Shape::convex_polygon(
-                        vec![
+                    let marker_points = match self.trigger_source {
+                        TriggerSource::Ch1 => vec![
+                            Pos2::new(plot_rect.left() + 1.0, trigger_y),
+                            Pos2::new(plot_rect.left() - 13.0, trigger_y - 8.0),
+                            Pos2::new(plot_rect.left() - 13.0, trigger_y + 8.0),
+                        ],
+                        TriggerSource::Ch2 => vec![
                             Pos2::new(plot_rect.right() - 1.0, trigger_y),
                             Pos2::new(plot_rect.right() + 13.0, trigger_y - 8.0),
                             Pos2::new(plot_rect.right() + 13.0, trigger_y + 8.0),
                         ],
+                    };
+                    painter.add(egui::Shape::convex_polygon(
+                        marker_points,
                         marker_color,
                         Stroke::new(1.0, marker_color),
                     ));
