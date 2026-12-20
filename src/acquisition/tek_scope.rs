@@ -411,16 +411,37 @@ impl TekScope {
         Ok(setup)
     }
 
-    /// Poll both probe attenuation factors without invalidating waveform preamble caches.
-    /// Called periodically by the acquisition worker while RUN is active.
-    pub fn read_probe_factors(&mut self) -> Result<ScopeSetup, TekError> {
-        let (ch1_probe_factor, _, _) = parse_channel_settings(&self.tmc.query("CH1?")?)?;
-        let (ch2_probe_factor, _, _) = parse_channel_settings(&self.tmc.query("CH2?")?)?;
+    /// Poll the complete vertical front-panel setup for both channels.
+    /// This keeps each displayed Y axis synchronized with external scope changes.
+    pub fn read_front_panel_setup(&mut self) -> Result<ScopeSetup, TekError> {
+        let (ch1_probe_factor, ch1_volts_per_div, ch1_position_div) =
+            parse_channel_settings(&self.tmc.query("CH1?")?)?;
+        let (ch2_probe_factor, ch2_volts_per_div, ch2_position_div) =
+            parse_channel_settings(&self.tmc.query("CH2?")?)?;
+
         let setup = self.setup_cache.as_mut().ok_or_else(|| {
             TekError::Protocol("setup cache is not initialized".into())
         })?;
+
+        let ch1_scale_changed = (setup.ch1_volts_per_div - ch1_volts_per_div).abs() > 1.0e-6;
+        let ch2_scale_changed = (setup.ch2_volts_per_div - ch2_volts_per_div).abs() > 1.0e-6;
+
         setup.ch1_probe_factor = ch1_probe_factor;
+        setup.ch1_volts_per_div = ch1_volts_per_div;
+        setup.ch1_position_div = ch1_position_div;
         setup.ch2_probe_factor = ch2_probe_factor;
+        setup.ch2_volts_per_div = ch2_volts_per_div;
+        setup.ch2_position_div = ch2_position_div;
+
+        // A changed VOLTS/DIV can also change the waveform preamble. Do not
+        // reuse the previous YMULT/YZERO values after an external knob change.
+        if ch1_scale_changed {
+            self.ch1_scale_cache = None;
+        }
+        if ch2_scale_changed {
+            self.ch2_scale_cache = None;
+        }
+
         Ok(*setup)
     }
 
