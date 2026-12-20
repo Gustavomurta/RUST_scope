@@ -293,9 +293,9 @@ impl OscilloscopeApp {
                         TekControlCommand::TriggerSettings { source, slope, mode, level_v } => {
                             scope.apply_trigger_settings(source, slope, mode, level_v)
                                 .map_err(|error| format!("TRIGGER SETTINGS command failed: {error}"))
-                                .and_then(|_| scope.read_front_panel_setup()
+                                .and_then(|_| scope.cached_setup()
                                     .map(|setup| { let _ = setup_tx.send(Ok(setup)); })
-                                    .map_err(|error| format!("TRIGGER SETTINGS readback failed: {error}")))
+                                    .map_err(|error| format!("TRIGGER SETTINGS cached setup failed: {error}")))
                         },
                         TekControlCommand::ForceTrigger => scope.force_trigger()
                             .map_err(|error| format!("FORCE TRIGGER command failed: {error}")),
