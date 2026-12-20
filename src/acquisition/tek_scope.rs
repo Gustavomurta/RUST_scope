@@ -475,9 +475,12 @@ impl TekScope {
         };
 
         let apply_result = (|| {
-            self.tmc.send_scpi(&format!(
-                "TRIGGER:MAIN:EDGE:SOURCE {source_name};TRIGGER:MAIN:EDGE:SLOPE {slope_name};TRIGGER:MAIN:MODE {mode_name};TRIGGER:MAIN:LEVEL {level_v:.6E}"
-            ))?;
+            // Send each SCPI command as an independent absolute-path message.
+            // This avoids relying on semicolon path continuation behavior in the TBS1062.
+            self.tmc.send_scpi(&format!(":TRIGGER:MAIN:EDGE:SOURCE {source_name}"))?;
+            self.tmc.send_scpi(&format!(":TRIGGER:MAIN:EDGE:SLOPE {slope_name}"))?;
+            self.tmc.send_scpi(&format!(":TRIGGER:MAIN:MODE {mode_name}"))?;
+            self.tmc.send_scpi(&format!(":TRIGGER:MAIN:LEVEL {level_v:.6E}"))?;
             let actual = parse_trigger_setup(&mut self.tmc)?;
             if actual.source != source || actual.slope != slope || actual.mode != mode {
                 return Err(TekError::Protocol(format!(
