@@ -204,27 +204,6 @@ impl Default for OscilloscopeApp {
 }
 
 impl OscilloscopeApp {
-    /// Query the TBS front-panel setup asynchronously when physical mode is enabled.
-    fn start_tek_setup_refresh(&mut self) {
-        if self.tek_acquiring {
-            self.acquisition_status = "Setup refresh deferred: acquisition is active".into();
-            return;
-        }
-        if self.tek_setup_rx.is_some() {
-            self.acquisition_status = "Tektronix setup refresh is already in progress".into();
-            return;
-        }
-        let (tx, rx) = mpsc::sync_channel(1);
-        thread::spawn(move || {
-            let result = acquisition::tek_scope::TekScope::connect()
-                .and_then(|mut scope| scope.read_setup())
-                .map_err(|error| error.to_string());
-            let _ = tx.send(result);
-        });
-        self.tek_setup_rx = Some(rx);
-        self.acquisition_status = "Reading current setup from Tektronix TBS1062...".into();
-    }
-
     /// Starts TBS acquisition on a dedicated thread. In dual-channel mode, each cycle
     /// reads CH1 and CH2 sequentially and publishes the complete pair to the UI.
     fn start_tek_worker(&mut self, continuous: bool) {
@@ -239,7 +218,7 @@ impl OscilloscopeApp {
         // A one-record buffer prevents acquisition from building an unbounded
         // backlog when the UI redraw rate is slower than the instrument.
         let (tx, rx) = mpsc::sync_channel(1);
-        let (setup_tx, setup_rx) = mpsc::sync_channel(1);
+        let (setup_tx, setup_rx) = mpsc::channel();
         let (control_tx, control_rx) = mpsc::channel::<TekControlCommand>();
         let keep_running = Arc::new(AtomicBool::new(true));
         let worker_flag = Arc::clone(&keep_running);
@@ -267,6 +246,7 @@ impl OscilloscopeApp {
                     return;
                 }
             }
+            let mut last_probe_poll = Instant::now();
             loop {
                 if !worker_flag.load(Ordering::Relaxed) { break; }
                 while let Ok(command) = control_rx.try_recv() {
@@ -293,6 +273,13 @@ impl OscilloscopeApp {
                     Err(error) => { let _ = tx.send(Err(error.to_string())); break; }
                 };
                 if records.is_empty() { break; }
+                // Poll probe attenuation on the same USBTMC session without invalidating WFMPre caches.
+                if last_probe_poll.elapsed() >= Duration::from_secs(1) {
+                    if let Ok(setup) = scope.read_probe_factors() {
+                        let _ = setup_tx.send(Ok(setup));
+                    }
+                    last_probe_poll = Instant::now();
+                }
                 // Bounded channel supplies backpressure instead of accumulating
                 // stale waveforms in memory. No artificial 200 ms delay is added.
                 if tx.send(Ok(records)).is_err() || !continuous { break; }
@@ -372,11 +359,13 @@ impl eframe::App for OscilloscopeApp {
                     }
                     match channel {
                         acquisition::tek_scope::Channel::Ch1 => {
+                            self.ch1_probe_factor = wave.probe_factor as f32;
                             self.ch1_samples = wave.samples_v;
                             self.ch1_sample_rate_hz = sample_rate;
                             self.ch1_enabled = true;
                         }
                         acquisition::tek_scope::Channel::Ch2 => {
+                            self.ch2_probe_factor = wave.probe_factor as f32;
                             self.ch2_samples = wave.samples_v;
                             self.ch2_sample_rate_hz = sample_rate;
                             self.ch2_enabled = true;
@@ -570,13 +559,6 @@ impl eframe::App for OscilloscopeApp {
                     }
                 }
                 ui.weak(&self.acquisition_status);
-                if self.tek_mode {
-                    let refresh_enabled = !self.tek_acquiring && self.tek_setup_rx.is_none();
-                    if ui.add_enabled(refresh_enabled, egui::Button::new("Refresh setup from scope")).clicked() {
-                        self.start_tek_setup_refresh();
-                    }
-                    ui.weak("Stop acquisition before refreshing. Front-panel changes are not polled during RUN, to preserve acquisition speed.");
-                }
                 ui.add_space(12.0);
                 ui.heading("CHANNELS");
                 ui.separator();
