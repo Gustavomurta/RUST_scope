@@ -558,13 +558,6 @@ impl TekScope {
         self.tmc.send_scpi("TRIGGER:FORCE")
     }
 
-    /// Poll the trigger settings currently selected on the physical front panel.
-    pub fn read_trigger_setup(&mut self) -> Result<TriggerSetup, TekError> {
-        let trigger = parse_trigger_setup(&mut self.tmc)?;
-        if let Some(setup) = self.setup_cache.as_mut() { setup.trigger = trigger; }
-        Ok(trigger)
-    }
-
     /// Set the TBS1062 horizontal timebase in seconds per division.
     pub fn set_timebase(&mut self, seconds_per_division: f64) -> Result<(), TekError> {
         if !seconds_per_division.is_finite() || seconds_per_division <= 0.0 {
