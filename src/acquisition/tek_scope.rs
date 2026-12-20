@@ -535,12 +535,14 @@ impl TekScope {
     }
 }
 
-/// Compatibility helper: opens a short-lived session for one CH1+CH2 pair.
+/// Compatibility helper retained for callers that need a one-shot acquisition.
+#[allow(dead_code)]
 pub fn acquire_pair() -> Result<Vec<Waveform>, TekError> {
     TekScope::connect()?.acquire_pair()
 }
 
-/// Compatibility helper: opens a short-lived session for one channel.
+/// Compatibility helper retained for callers that need a one-shot acquisition.
+#[allow(dead_code)]
 pub fn acquire(channel: Channel) -> Result<Waveform, TekError> {
     TekScope::connect()?.acquire(channel)
 }
