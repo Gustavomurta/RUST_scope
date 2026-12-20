@@ -307,6 +307,8 @@ impl eframe::App for OscilloscopeApp {
         let setup_received = self.tek_setup_rx.as_ref().map(|rx| rx.try_recv());
         match setup_received {
             Some(Ok(Ok(setup))) => {
+                let probe_changed = (self.ch1_probe_factor - setup.ch1_probe_factor as f32).abs() > 0.001
+                    || (self.ch2_probe_factor - setup.ch2_probe_factor as f32).abs() > 0.001;
                 self.timebase_ms_div = (setup.timebase_s_div * 1000.0) as f32;
                 self.ch1_probe_factor = setup.ch1_probe_factor as f32;
                 self.ch1_volts_div = setup.ch1_volts_per_div as f32;
@@ -314,13 +316,12 @@ impl eframe::App for OscilloscopeApp {
                 self.ch2_probe_factor = setup.ch2_probe_factor as f32;
                 self.ch2_volts_div = setup.ch2_volts_per_div as f32;
                 self.ch2_offset_v = (setup.ch2_position_div * setup.ch2_volts_per_div) as f32;
-                self.acquisition_status = format!(
-                    "TBS1062 setup updated: TIMEBASE {:.6} s/div | CH1 {:.4} V/div POS {:+.3} div | CH2 {:.4} V/div POS {:+.3} div",
-                    setup.timebase_s_div, setup.ch1_volts_per_div, setup.ch1_position_div,
-                    setup.ch2_volts_per_div, setup.ch2_position_div,
-                );
-                self.tek_setup_rx = None;
-
+                if probe_changed {
+                    self.acquisition_status = format!(
+                        "Probe attenuation updated: CH1 {:.0}X | CH2 {:.0}X",
+                        setup.ch1_probe_factor, setup.ch2_probe_factor,
+                    );
+                }
             }
             Some(Ok(Err(error))) => {
                 self.acquisition_status = format!("Tektronix setup query failed: {error}");
