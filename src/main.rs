@@ -1372,6 +1372,28 @@ impl eframe::App for OscilloscopeApp {
                     - (self.trigger_level_v + trigger_display_offset)
                         * (plot_rect.height() / 8.0)
                         / trigger_volts_div.max(0.001);
+
+                // Tektronix-style trigger position marker at the right graticule edge.
+                // CH1 uses yellow; CH2 uses cyan/blue. The tip points into the waveform area.
+                if self.tek_mode
+                    && trigger_y >= plot_rect.top()
+                    && trigger_y <= plot_rect.bottom()
+                {
+                    let marker_color = match self.trigger_source {
+                        TriggerSource::Ch1 => Color32::from_rgb(255, 230, 0),
+                        TriggerSource::Ch2 => Color32::from_rgb(0, 210, 255),
+                    };
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![
+                            Pos2::new(plot_rect.right() - 1.0, trigger_y),
+                            Pos2::new(plot_rect.right() + 13.0, trigger_y - 8.0),
+                            Pos2::new(plot_rect.right() + 13.0, trigger_y + 8.0),
+                        ],
+                        marker_color,
+                        Stroke::new(1.0, marker_color),
+                    ));
+                }
+
                 if Instant::now() < self.trigger_level_line_until
                     && trigger_y >= plot_rect.top()
                     && trigger_y <= plot_rect.bottom()
