@@ -591,6 +591,13 @@ impl TekScope {
         Ok(*setup)
     }
 
+    /// Return the most recently confirmed setup without issuing USBTMC queries.
+    pub fn cached_setup(&self) -> Result<ScopeSetup, TekError> {
+        self.setup_cache.ok_or_else(|| {
+            TekError::Protocol("setup cache is not initialized".into())
+        })
+    }
+
     /// Freeze one acquisition, read CH1 and CH2, then resume RUN.
     /// Both records belong to the same frozen instrument acquisition.
     pub fn acquire_pair(&mut self) -> Result<Vec<Waveform>, TekError> {
