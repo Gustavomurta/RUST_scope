@@ -77,7 +77,8 @@ fn parse_trigger_setup(tmc: &mut Tmc) -> Result<TriggerSetup, TekError> {
         "NORM" | "NORMAL" => TriggerMode::Normal,
         other => return Err(TekError::Parse(format!("unsupported trigger mode: {other}"))),
     };
-    let level_text = String::from_utf8_lossy(&tmc.query("TRIGGER:MAIN:LEVEL?")?);
+    let level_response = tmc.query("TRIGGER:MAIN:LEVEL?")?;
+    let level_text = String::from_utf8_lossy(&level_response);
     let level_v = level_text.trim().parse::<f64>().map_err(|e|
         TekError::Parse(format!("TRIGGER:MAIN:LEVEL? returned {:?}: {e}", level_text.trim())))?;
     if !level_v.is_finite() {
