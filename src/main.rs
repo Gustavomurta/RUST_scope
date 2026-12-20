@@ -203,6 +203,29 @@ impl Default for OscilloscopeApp {
     }
 }
 
+fn connect_tbs_with_setup() -> Result<(acquisition::tek_scope::TekScope, acquisition::tek_scope::ScopeSetup), String> {
+    let mut scope = acquisition::tek_scope::TekScope::connect()
+        .map_err(|error| error.to_string())?;
+    match scope.read_setup() {
+        Ok(setup) => Ok((scope, setup)),
+        Err(first_error) => {
+            // Release the claimed USB interface before opening a fresh session.
+            drop(scope);
+            thread::sleep(Duration::from_millis(300));
+            let mut retry_scope = acquisition::tek_scope::TekScope::connect()
+                .map_err(|reconnect_error| format!(
+                    "Initial TBS1062 setup failed ({first_error}); USB reconnect failed ({reconnect_error})"
+                ))?;
+            match retry_scope.read_setup() {
+                Ok(setup) => Ok((retry_scope, setup)),
+                Err(retry_error) => Err(format!(
+                    "Initial TBS1062 setup failed ({first_error}); retry also failed ({retry_error})"
+                )),
+            }
+        }
+    }
+}
+
 impl OscilloscopeApp {
     /// Starts TBS acquisition on a dedicated thread. In dual-channel mode, each cycle
     /// reads CH1 and CH2 sequentially and publishes the complete pair to the UI.
@@ -228,47 +251,15 @@ impl OscilloscopeApp {
             // Open one persistent WinUSB/USBTMC session for setup and acquisition.
             // This avoids opening the instrument once for setup and a second time
             // for the first waveform.
-            let mut scope = match acquisition::tek_scope::TekScope::connect() {
-                Ok(scope) => scope,
-                Err(error) => {
-                    let message = error.to_string();
-                    let _ = setup_tx.send(Err(message.clone()));
-                    let _ = tx.send(Err(message));
-                    return;
-                }
-            };
-            // The first USBTMC query after opening WinUSB can occasionally
-            // time out while the instrument/interface is settling. If setup
-            // fails, discard that session and retry once with a fresh handle.
-            let setup_result = match scope.read_setup() {
-                Ok(setup) => Ok(setup),
-                Err(first_error) => {
-                    drop(scope);
-                    thread::sleep(Duration::from_millis(300));
-                    match acquisition::tek_scope::TekScope::connect() {
-                        Ok(mut retry_scope) => match retry_scope.read_setup() {
-                            Ok(setup) => {
-                                scope = retry_scope;
-                                Ok(setup)
-                            }
-                            Err(retry_error) => Err(format!(
-                                "Initial TBS1062 setup failed ({first_error}); retry also failed ({retry_error})"
-                            )),
-                        },
-                        Err(reconnect_error) => Err(format!(
-                            "Initial TBS1062 setup failed ({first_error}); USB reconnect failed ({reconnect_error})"
-                        )),
-                    }
-                }
-            };
-            match setup_result {
-                Ok(setup) => { let _ = setup_tx.send(Ok(setup)); }
+            let (mut scope, setup) = match connect_tbs_with_setup() {
+                Ok(result) => result,
                 Err(message) => {
                     let _ = setup_tx.send(Err(message.clone()));
                     let _ = tx.send(Err(message));
                     return;
                 }
-            }
+            };
+            let _ = setup_tx.send(Ok(setup));
             let mut last_probe_poll = Instant::now();
             loop {
                 if !worker_flag.load(Ordering::Relaxed) { break; }
