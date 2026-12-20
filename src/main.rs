@@ -267,8 +267,13 @@ impl OscilloscopeApp {
                     let result = match command {
                         TekControlCommand::Timebase(value) => scope.set_timebase(value)
                             .map_err(|error| format!("TIMEBASE command failed: {error}")),
-                        TekControlCommand::ChannelScale(channel, value) => scope.set_channel_scale(channel, value)
-                            .map_err(|error| format!("{:?} VOLTS/DIV command failed: {error}", channel)),
+                        TekControlCommand::ChannelScale(channel, value) => {
+                            scope.set_channel_scale(channel, value)
+                                .map_err(|error| format!("{:?} VOLTS/DIV command failed: {error}", channel))
+                                .and_then(|()| scope.read_front_panel_setup()
+                                    .map(|setup| { let _ = setup_tx.send(Ok(setup)); })
+                                    .map_err(|error| format!("{:?} VOLTS/DIV readback failed: {error}", channel)))
+                        },
                         TekControlCommand::ChannelPosition(channel, value) => {
                             scope.set_channel_position(channel, value)
                                 .map_err(|error| format!("{:?} POSITION command failed: {error}", channel))
