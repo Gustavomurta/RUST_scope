@@ -287,7 +287,7 @@ impl OscilloscopeApp {
                                     .map_err(|error| format!("{:?} POSITION readback failed: {error}", channel)))
                         },
                         TekControlCommand::TriggerSource(value) => scope.set_trigger_source(value)
-                            .map_err(|error| format!("TRIGGER SOURCE command failed: {error}", error))
+                            .map_err(|error| format!("TRIGGER SOURCE command failed: {error}"))
                             .and_then(|()| scope.read_front_panel_setup().map(|setup| { let _ = setup_tx.send(Ok(setup)); })
                                 .map_err(|error| format!("TRIGGER SOURCE readback failed: {error}"))),
                         TekControlCommand::TriggerSlope(value) => scope.set_trigger_slope(value)
