@@ -803,6 +803,9 @@ impl eframe::App for OscilloscopeApp {
                 ui.heading("TRIGGER");
                 ui.separator();
 
+                let previous_trigger_source = self.trigger_source;
+                let previous_trigger_mode = self.trigger_mode;
+                let previous_trigger_slope = self.trigger_slope;
                 ui.label("Source");
                 egui::ComboBox::from_id_salt("trigger_source")
                     .selected_text(match self.trigger_source {
