@@ -492,7 +492,8 @@ impl TekScope {
         }
         self.tmc.send_scpi(&format!("TRIGGER:MAIN:LEVEL {level_v:.6E}"))?;
         let actual = parse_trigger_setup(&mut self.tmc)?;
-        let tolerance = (level_v.abs() * 0.001).max(1.0e-5);
+        // The TBS1062 quantizes trigger level readback; allow up to 21 mV of rounding.
+        let tolerance = (level_v.abs() * 0.001).max(0.021);
         if (actual.level_v - level_v).abs() > tolerance {
             return Err(TekError::Protocol(format!("trigger level readback mismatch: requested {level_v:.6}, instrument reports {:.6}", actual.level_v)));
         }
