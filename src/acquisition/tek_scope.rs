@@ -450,6 +450,58 @@ impl TekScope {
         Ok(())
     }
 
+    /// Apply all trigger controls as one transaction while acquisition is stopped.
+    /// The instrument is restarted even when applying or reading back the settings fails.
+    pub fn apply_trigger_settings(
+        &mut self,
+        source: TriggerSource,
+        slope: TriggerSlope,
+        mode: TriggerMode,
+        level_v: f64,
+    ) -> Result<TriggerSetup, TekError> {
+        if !level_v.is_finite() {
+            return Err(TekError::Parse(format!("invalid trigger level: {level_v}")));
+        }
+
+        self.tmc.send_scpi("ACQUIRE:STATE STOP")?;
+        let source_name = source.scpi_name();
+        let slope_name = match slope {
+            TriggerSlope::Rising => "RISE",
+            TriggerSlope::Falling => "FALL",
+        };
+        let mode_name = match mode {
+            TriggerMode::Auto => "AUTO",
+            TriggerMode::Normal => "NORMAL",
+        };
+
+        let apply_result = (|| {
+            self.tmc.send_scpi(&format!(
+                "TRIGGER:MAIN:EDGE:SOURCE {source_name};TRIGGER:MAIN:EDGE:SLOPE {slope_name};TRIGGER:MAIN:MODE {mode_name};TRIGGER:MAIN:LEVEL {level_v:.6E}"
+            ))?;
+            let actual = parse_trigger_setup(&mut self.tmc)?;
+            if actual.source != source || actual.slope != slope || actual.mode != mode {
+                return Err(TekError::Protocol(format!(
+                    "trigger readback mismatch: requested {:?}/{:?}/{:?}, instrument reports {:?}/{:?}/{:?}",
+                    source, slope, mode, actual.source, actual.slope, actual.mode
+                )));
+            }
+            if let Some(setup) = self.setup_cache.as_mut() {
+                setup.trigger = actual;
+            }
+            Ok(actual)
+        })();
+
+        let restart_result = self.tmc.send_scpi("ACQUIRE:STATE RUN");
+        match (apply_result, restart_result) {
+            (Ok(actual), Ok(())) => Ok(actual),
+            (Err(error), Ok(())) => Err(error),
+            (Ok(_), Err(error)) => Err(error),
+            (Err(error), Err(restart_error)) => Err(TekError::Protocol(format!(
+                "trigger update failed: {error}; acquisition restart failed: {restart_error}"
+            ))),
+        }
+    }
+
     /// Apply and verify the TBS1062 edge-trigger source.
     pub fn set_trigger_source(&mut self, source: TriggerSource) -> Result<(), TekError> {
         self.tmc.send_scpi(&format!("TRIGGER:MAIN:EDGE:SOURCE {}", source.scpi_name()))?;
