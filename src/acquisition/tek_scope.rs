@@ -388,6 +388,12 @@ impl TekScope {
                 Channel::Ch2 => setup.ch2_position_div = actual,
             }
         }
+        // POSITION changes YOFF in WFMPre on the TBS1062. Force the next
+        // acquisition to read a fresh preamble for this channel.
+        match channel {
+            Channel::Ch1 => self.ch1_scale_cache = None,
+            Channel::Ch2 => self.ch2_scale_cache = None,
+        }
         Ok(())
     }
 
