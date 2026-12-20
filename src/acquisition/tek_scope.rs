@@ -67,7 +67,7 @@ fn parse_trigger_setup(tmc: &mut Tmc) -> Result<TriggerSetup, TekError> {
     };
     let slope_text = String::from_utf8_lossy(&tmc.query("TRIGGER:MAIN:EDGE:SLOPE?")?).trim().to_ascii_uppercase();
     let slope = match slope_text.as_str() {
-        "RISE" | "RISING" => TriggerSlope::Rising,
+        "RIS" | "RISE" | "RISING" => TriggerSlope::Rising,
         "FALL" | "FALLING" => TriggerSlope::Falling,
         other => return Err(TekError::Parse(format!("unsupported trigger slope: {other}"))),
     };
