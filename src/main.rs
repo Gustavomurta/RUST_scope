@@ -68,6 +68,11 @@ enum TekControlCommand {
     Timebase(f64),
     ChannelScale(acquisition::tek_scope::Channel, f64),
     ChannelPosition(acquisition::tek_scope::Channel, f64),
+    TriggerSource(acquisition::tek_scope::TriggerSource),
+    TriggerSlope(acquisition::tek_scope::TriggerSlope),
+    TriggerMode(acquisition::tek_scope::TriggerMode),
+    TriggerLevel(f64),
+    ForceTrigger,
 }
 
 struct OscilloscopeApp {
@@ -281,6 +286,24 @@ impl OscilloscopeApp {
                                     .map(|setup| { let _ = setup_tx.send(Ok(setup)); })
                                     .map_err(|error| format!("{:?} POSITION readback failed: {error}", channel)))
                         },
+                        TekControlCommand::TriggerSource(value) => scope.set_trigger_source(value)
+                            .map_err(|error| format!("TRIGGER SOURCE command failed: {error}", error))
+                            .and_then(|()| scope.read_front_panel_setup().map(|setup| { let _ = setup_tx.send(Ok(setup)); })
+                                .map_err(|error| format!("TRIGGER SOURCE readback failed: {error}"))),
+                        TekControlCommand::TriggerSlope(value) => scope.set_trigger_slope(value)
+                            .map_err(|error| format!("TRIGGER SLOPE command failed: {error}"))
+                            .and_then(|()| scope.read_front_panel_setup().map(|setup| { let _ = setup_tx.send(Ok(setup)); })
+                                .map_err(|error| format!("TRIGGER SLOPE readback failed: {error}"))),
+                        TekControlCommand::TriggerMode(value) => scope.set_trigger_mode(value)
+                            .map_err(|error| format!("TRIGGER MODE command failed: {error}"))
+                            .and_then(|()| scope.read_front_panel_setup().map(|setup| { let _ = setup_tx.send(Ok(setup)); })
+                                .map_err(|error| format!("TRIGGER MODE readback failed: {error}"))),
+                        TekControlCommand::TriggerLevel(value) => scope.set_trigger_level(value)
+                            .map_err(|error| format!("TRIGGER LEVEL command failed: {error}"))
+                            .and_then(|()| scope.read_front_panel_setup().map(|setup| { let _ = setup_tx.send(Ok(setup)); })
+                                .map_err(|error| format!("TRIGGER LEVEL readback failed: {error}"))),
+                        TekControlCommand::ForceTrigger => scope.force_trigger()
+                            .map_err(|error| format!("FORCE TRIGGER command failed: {error}")),
                     };
                     if let Err(message) = result {
                         let _ = tx.send(Err(message));
@@ -340,6 +363,19 @@ impl eframe::App for OscilloscopeApp {
                 self.ch2_probe_factor = setup.ch2_probe_factor as f32;
                 self.ch2_volts_div = setup.ch2_volts_per_div as f32;
                 self.ch2_offset_v = (setup.ch2_position_div * setup.ch2_volts_per_div) as f32;
+                self.trigger_source = match setup.trigger.source {
+                    acquisition::tek_scope::TriggerSource::Ch1 => TriggerSource::Ch1,
+                    acquisition::tek_scope::TriggerSource::Ch2 => TriggerSource::Ch2,
+                };
+                self.trigger_slope = match setup.trigger.slope {
+                    acquisition::tek_scope::TriggerSlope::Rising => TriggerSlope::Rising,
+                    acquisition::tek_scope::TriggerSlope::Falling => TriggerSlope::Falling,
+                };
+                self.trigger_mode = match setup.trigger.mode {
+                    acquisition::tek_scope::TriggerMode::Auto => TriggerMode::Auto,
+                    acquisition::tek_scope::TriggerMode::Normal => TriggerMode::Normal,
+                };
+                self.trigger_level_v = setup.trigger.level_v as f32;
                 if probe_changed {
                     self.acquisition_status = format!(
                         "Probe attenuation updated: CH1 {:.0}X | CH2 {:.0}X",
@@ -753,6 +789,7 @@ impl eframe::App for OscilloscopeApp {
                 ui.separator();
 
                 ui.label("Source");
+                let previous_trigger_source = self.trigger_source;
                 egui::ComboBox::from_id_salt("trigger_source")
                     .selected_text(match self.trigger_source {
                         TriggerSource::Ch1 => "CH1",
@@ -762,8 +799,18 @@ impl eframe::App for OscilloscopeApp {
                         ui.selectable_value(&mut self.trigger_source, TriggerSource::Ch1, "CH1");
                         ui.selectable_value(&mut self.trigger_source, TriggerSource::Ch2, "CH2");
                     });
+                if self.tek_mode && self.trigger_source != previous_trigger_source {
+                    if let Some(tx) = &self.tek_control_tx {
+                        let value = match self.trigger_source {
+                            TriggerSource::Ch1 => acquisition::tek_scope::TriggerSource::Ch1,
+                            TriggerSource::Ch2 => acquisition::tek_scope::TriggerSource::Ch2,
+                        };
+                        let _ = tx.send(TekControlCommand::TriggerSource(value));
+                    }
+                }
 
                 ui.label("Mode");
+                let previous_trigger_mode = self.trigger_mode;
                 egui::ComboBox::from_id_salt("trigger_mode")
                     .selected_text(match self.trigger_mode {
                         TriggerMode::Auto => "AUTO",
@@ -775,8 +822,18 @@ impl eframe::App for OscilloscopeApp {
                         ui.selectable_value(&mut self.trigger_mode, TriggerMode::Normal, "NORMAL");
                         ui.selectable_value(&mut self.trigger_mode, TriggerMode::Manual, "MANUAL");
                     });
+                if self.tek_mode && self.trigger_mode != previous_trigger_mode {
+                    if let Some(tx) = &self.tek_control_tx {
+                        let value = match self.trigger_mode {
+                            TriggerMode::Auto => acquisition::tek_scope::TriggerMode::Auto,
+                            TriggerMode::Normal | TriggerMode::Manual => acquisition::tek_scope::TriggerMode::Normal,
+                        };
+                        let _ = tx.send(TekControlCommand::TriggerMode(value));
+                    }
+                }
 
                 ui.label("Slope");
+                let previous_trigger_slope = self.trigger_slope;
                 egui::ComboBox::from_id_salt("trigger_slope")
                     .selected_text(match self.trigger_slope {
                         TriggerSlope::Rising => "Rising edge",
@@ -786,11 +843,26 @@ impl eframe::App for OscilloscopeApp {
                         ui.selectable_value(&mut self.trigger_slope, TriggerSlope::Rising, "Rising edge");
                         ui.selectable_value(&mut self.trigger_slope, TriggerSlope::Falling, "Falling edge");
                     });
+                if self.tek_mode && self.trigger_slope != previous_trigger_slope {
+                    if let Some(tx) = &self.tek_control_tx {
+                        let value = match self.trigger_slope {
+                            TriggerSlope::Rising => acquisition::tek_scope::TriggerSlope::Rising,
+                            TriggerSlope::Falling => acquisition::tek_scope::TriggerSlope::Falling,
+                        };
+                        let _ = tx.send(TekControlCommand::TriggerSlope(value));
+                    }
+                }
 
+                let previous_trigger_level = self.trigger_level_v;
                 let trigger_level_response = ui.add(
                     egui::Slider::new(&mut self.trigger_level_v, -8.0..=8.0)
                         .text("Level (V)"),
                 );
+                if self.tek_mode && (self.trigger_level_v - previous_trigger_level).abs() > 1.0e-6 {
+                    if let Some(tx) = &self.tek_control_tx {
+                        let _ = tx.send(TekControlCommand::TriggerLevel(self.trigger_level_v as f64));
+                    }
+                }
                 if trigger_level_response.dragged() || trigger_level_response.changed() {
                     // Keep showing the line while the user is dragging it.
                     // After release, it disappears after 700 ms.
@@ -799,9 +871,15 @@ impl eframe::App for OscilloscopeApp {
                 }
 
                 if ui.button("FORCE TRIGGER").clicked() {
-                    self.run_state = RunState::Single;
-                    self.started_at = Instant::now();
-                    single_requested = true;
+                    if self.tek_mode {
+                        if let Some(tx) = &self.tek_control_tx {
+                            let _ = tx.send(TekControlCommand::ForceTrigger);
+                        }
+                    } else {
+                        self.run_state = RunState::Single;
+                        self.started_at = Instant::now();
+                        single_requested = true;
+                    }
                 }
 
                 ui.add_space(16.0);
