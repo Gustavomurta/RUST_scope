@@ -445,6 +445,8 @@ impl TekScope {
 
         let ch1_scale_changed = (setup.ch1_volts_per_div - ch1_volts_per_div).abs() > 1.0e-6;
         let ch2_scale_changed = (setup.ch2_volts_per_div - ch2_volts_per_div).abs() > 1.0e-6;
+        let ch1_position_changed = (setup.ch1_position_div - ch1_position_div).abs() > 1.0e-6;
+        let ch2_position_changed = (setup.ch2_position_div - ch2_position_div).abs() > 1.0e-6;
 
         setup.ch1_probe_factor = ch1_probe_factor;
         setup.ch1_volts_per_div = ch1_volts_per_div;
@@ -453,12 +455,13 @@ impl TekScope {
         setup.ch2_volts_per_div = ch2_volts_per_div;
         setup.ch2_position_div = ch2_position_div;
 
-        // A changed VOLTS/DIV can also change the waveform preamble. Do not
-        // reuse the previous YMULT/YZERO values after an external knob change.
-        if ch1_scale_changed {
+        // VOLTS/DIV and POSITION can both change WFMPre values (especially
+        // YOFF). Invalidate the per-channel preamble whenever either changes,
+        // otherwise CURVE samples are converted with a stale vertical origin.
+        if ch1_scale_changed || ch1_position_changed {
             self.ch1_scale_cache = None;
         }
-        if ch2_scale_changed {
+        if ch2_scale_changed || ch2_position_changed {
             self.ch2_scale_cache = None;
         }
 
