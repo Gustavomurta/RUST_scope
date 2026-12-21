@@ -72,7 +72,22 @@ The measurement panel presents the corresponding differences based on cursor pos
 
 The screenshot function saves the displayed image as a JPEG file. The screenshot destination can be configured in the application.
 
-Capture save/load and CSV waveform support are available for recording and reviewing waveform data. When loading a capture, verify that the displayed channel settings and probe attenuation correspond to the saved capture.
+### Loading a capture
+
+Use **Load Capture** to open a previously saved waveform file or a supported Tektronix datalog CSV file.
+
+1. If an acquisition is running, stop it before loading the file so the incoming acquisition does not immediately replace the waveform being reviewed.
+2. Select **Load Capture** in the application.
+3. In the file-selection dialog, locate and select the capture or supported CSV file.
+4. Confirm that the waveform is displayed and that the channel configuration shown by the application matches the file.
+
+When the file contains the relevant metadata, RUST_scope restores the waveform data and acquisition settings, including channel vertical scales, vertical positions, horizontal timebase, and probe attenuation. Check the displayed settings after loading, especially the probe attenuation, and make sure the physical probe setting matches when returning to live measurements.
+
+The two [sample TBS1062 datalog CSV files](../samples/captures/README.md) can be used to test the loading workflow. They contain CH1 and CH2 waveform data and metadata from a Tektronix TBS1062.
+
+**Important:** loading a capture is for reviewing previously recorded data. It does not reconnect to the oscilloscope or resume live acquisition. To acquire a new waveform, return to the desired acquisition source and use the acquisition controls.
+
+Capture save/load and CSV waveform support are available for recording and reviewing waveform data. The screenshot function is separate: it saves an image of the display, not the waveform data file.
 
 ## 11. Status information
 
