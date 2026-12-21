@@ -101,6 +101,8 @@ struct OscilloscopeApp {
     screenshot_status: String,
     screenshot_status_until: Option<std::time::Instant>,
     screenshot_directory: String,
+    capture_file_status: String,
+    capture_loaded: bool,
     ch1_samples: Vec<f32>,
     ch2_samples: Vec<f32>,
     // Center of the displayed time window, in seconds within the record.
@@ -177,6 +179,8 @@ impl Default for OscilloscopeApp {
                 .unwrap_or_else(|| std::path::PathBuf::from("."))
                 .display()
                 .to_string(),
+            capture_file_status: String::new(),
+            capture_loaded: false,
             ch1_samples: Vec::new(),
             ch2_samples: Vec::new(),
             view_center_s: CAPTURE_DURATION_S * 0.5,
@@ -969,6 +973,48 @@ impl eframe::App for OscilloscopeApp {
                 ui.heading("DISPLAY");
                 ui.separator();
                 ui.checkbox(&mut self.show_measurements, "Show measurements");
+
+                ui.add_space(12.0);
+                ui.heading("CAPTURE FILE");
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button("SAVE CAPTURE").clicked() {
+                        match save_capture_csv(self) {
+                            Ok(path) => self.capture_file_status = format!("Capture saved: {}", path.display()),
+                            Err(error) => self.capture_file_status = format!("Save error: {error}"),
+                        }
+                    }
+                    if ui.button("LOAD CAPTURE").clicked() {
+                        match load_capture_csv() {
+                            Ok(Some(capture)) => {
+                                self.ch1_samples = capture.ch1;
+                                self.ch2_samples = capture.ch2;
+                                self.ch1_enabled = !self.ch1_samples.is_empty();
+                                self.ch2_enabled = !self.ch2_samples.is_empty();
+                                self.ch1_sample_rate_hz = capture.ch1_rate_hz;
+                                self.ch2_sample_rate_hz = capture.ch2_rate_hz;
+                                self.record_duration_s = capture.duration_s;
+                                self.timebase_ms_div = capture.timebase_s_div * 1000.0;
+                                self.ch1_volts_div = capture.ch1_volts_div;
+                                self.ch2_volts_div = capture.ch2_volts_div;
+                                self.ch1_probe_factor = capture.ch1_probe_factor;
+                                self.ch2_probe_factor = capture.ch2_probe_factor;
+                                self.ch1_offset_v = capture.ch1_offset_v;
+                                self.ch2_offset_v = capture.ch2_offset_v;
+                                self.view_center_s = self.record_duration_s * 0.5;
+                                self.run_state = RunState::Stopped;
+                                self.capture_loaded = true;
+                                self.acquisition_time = Local::now();
+                                self.capture_file_status = format!("Capture loaded: {} points", capture.point_count);
+                                self.acquisition_status = "Loaded CSV capture - acquisition held".into();
+                                if let Some(flag) = &self.tek_continue { flag.store(false, Ordering::Relaxed); }
+                            }
+                            Ok(None) => {}
+                            Err(error) => self.capture_file_status = format!("Load error: {error}"),
+                        }
+                    }
+                });
+                if !self.capture_file_status.is_empty() { ui.weak(&self.capture_file_status); }
 
                 ui.add_space(12.0);
                 ui.heading("SCREENSHOT");
@@ -2038,4 +2084,135 @@ fn draw_axis_labels(
             CH2_COLOR,
         );
     }
+}
+
+
+struct LoadedCapture {
+    ch1: Vec<f32>, ch2: Vec<f32>,
+    ch1_rate_hz: f32, ch2_rate_hz: f32,
+    duration_s: f32, timebase_s_div: f32,
+    ch1_volts_div: f32, ch2_volts_div: f32,
+    ch1_probe_factor: f32, ch2_probe_factor: f32,
+    ch1_offset_v: f32, ch2_offset_v: f32,
+    point_count: usize,
+}
+
+fn save_capture_csv(app: &OscilloscopeApp) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+    use std::io::Write;
+    if app.ch1_samples.is_empty() && app.ch2_samples.is_empty() {
+        return Err("There is no waveform capture to save".into());
+    }
+    let default_name = format!("TBS1062_datalog_{}.csv", Local::now().format("%Y%m%d_%H%M%S"));
+    let Some(path) = rfd::FileDialog::new().set_file_name(&default_name)
+        .add_filter("CSV waveform", &["csv"]).save_file() else {
+        return Err("Save cancelled".into());
+    };
+    let count = app.ch1_samples.len().max(app.ch2_samples.len());
+    let rate = if !app.ch1_samples.is_empty() { app.ch1_sample_rate_hz } else { app.ch2_sample_rate_hz };
+    if !rate.is_finite() || rate <= 0.0 { return Err("Invalid sample rate".into()); }
+    let dt = 1.0 / rate;
+    let timebase = (app.timebase_ms_div / 1000.0).max(1.0e-12);
+    let mut file = std::fs::File::create(&path)?;
+    let mut metadata = vec![
+        "TEKTRONIX".to_string(), "Model,TBS1062".to_string(),
+        "Model of Origin,TBS1062".to_string(),
+        format!("Date Saved,{}", Local::now().format("%d/%m/%Y")),
+        format!("Time Saved,{}", Local::now().format("%H:%M:%S")),
+        "Data Start Row,34".to_string(), "Waveform Type,ANALOG".to_string(),
+        "Point Format,Y".to_string(), "Horizontal Units,s".to_string(),
+        format!("Horizontal Scale,{:.12E}", timebase),
+        "Horizontal Delay,0".to_string(), format!("Sample Interval,{:.12E}", dt),
+        format!("Record Length,{}", count), format!("Zero Index,{}", count / 2),
+        "Timestamp,timestamp not available".to_string(), "Gating,0.0% to 100.0%".to_string(),
+        format!("Probe Attenuation CH1,{}X", app.ch1_probe_factor),
+        format!("Probe Attenuation CH2,{}X", app.ch2_probe_factor),
+        "Vertical Units,Volts".to_string(),
+        format!("Vertical Scale CH1,{:.9}", app.ch1_volts_div),
+        format!("Vertical Scale CH2,{:.9}", app.ch2_volts_div),
+        format!("Vertical Position CH1,{:.9}", app.ch1_offset_v),
+        format!("Vertical Position CH2,{:.9}", app.ch2_offset_v),
+    ];
+    while metadata.len() < 32 { metadata.push(String::new()); }
+    for line in metadata { writeln!(file, "{line}")?; }
+    writeln!(file, "TIME,CH1,CH2")?;
+    for i in 0..count {
+        let t = (i as f64 - count as f64 * 0.5) * dt as f64;
+        let a = app.ch1_samples.get(i).map(|v| format!("{v:.9E}")).unwrap_or_default();
+        let b = app.ch2_samples.get(i).map(|v| format!("{v:.9E}")).unwrap_or_default();
+        writeln!(file, "{t:.12E},{a},{b}")?;
+    }
+    Ok(path)
+}
+
+fn load_capture_csv() -> Result<Option<LoadedCapture>, Box<dyn std::error::Error>> {
+    let Some(path) = rfd::FileDialog::new().add_filter("CSV waveform", &["csv"]).pick_file() else {
+        return Ok(None);
+    };
+    let content = std::fs::read_to_string(path)?;
+    let mut ch1_col = None;
+    let mut ch2_col = None;
+    let mut ch1 = Vec::new();
+    let mut ch2 = Vec::new();
+    let mut times = Vec::new();
+    let mut timebase = 0.005_f32;
+    let mut vdiv1 = 2.0_f32;
+    let mut vdiv2 = 2.0_f32;
+    let mut probe1 = 1.0_f32;
+    let mut probe2 = 1.0_f32;
+    let mut offset1 = 0.0_f32;
+    let mut offset2 = 0.0_f32;
+    let mut in_data = false;
+
+    for line in content.lines() {
+        let line = line.trim().trim_start_matches('\u{feff}');
+        let upper = line.to_ascii_uppercase();
+        let value = line.split(',').nth(1).unwrap_or("").trim();
+        if upper.starts_with("HORIZONTAL SCALE,") {
+            if let Ok(v) = value.parse() { timebase = v; }
+        } else if upper.starts_with("VERTICAL SCALE CH1,") {
+            if let Ok(v) = value.parse() { vdiv1 = v; }
+        } else if upper.starts_with("VERTICAL SCALE CH2,") {
+            if let Ok(v) = value.parse() { vdiv2 = v; }
+        } else if upper.starts_with("VERTICAL SCALE,") {
+            if let Ok(v) = value.parse() { vdiv1 = v; vdiv2 = v; }
+        } else if upper.starts_with("PROBE ATTENUATION CH1,") {
+            if let Ok(v) = value.trim_end_matches('X').parse() { probe1 = v; }
+        } else if upper.starts_with("PROBE ATTENUATION CH2,") {
+            if let Ok(v) = value.trim_end_matches('X').parse() { probe2 = v; }
+        } else if upper.starts_with("VERTICAL POSITION CH1,") {
+            if let Ok(v) = value.parse() { offset1 = v; }
+        } else if upper.starts_with("VERTICAL POSITION CH2,") {
+            if let Ok(v) = value.parse() { offset2 = v; }
+        }
+        let fields: Vec<&str> = line.split(',').map(str::trim).collect();
+        if fields.first().is_some_and(|v| v.eq_ignore_ascii_case("TIME")) {
+            ch1_col = fields.iter().position(|v| v.eq_ignore_ascii_case("CH1"));
+            ch2_col = fields.iter().position(|v| v.eq_ignore_ascii_case("CH2"));
+            in_data = true;
+            continue;
+        }
+        if !in_data { continue; }
+        let Some(t) = fields.first().and_then(|v| v.parse::<f64>().ok()) else { continue; };
+        times.push(t);
+        if let Some(col) = ch1_col {
+            if let Some(v) = fields.get(col).and_then(|v| v.parse::<f32>().ok()) { ch1.push(v); }
+        }
+        if let Some(col) = ch2_col {
+            if let Some(v) = fields.get(col).and_then(|v| v.parse::<f32>().ok()) { ch2.push(v); }
+        }
+    }
+    if times.len() < 2 || (ch1.is_empty() && ch2.is_empty()) {
+        return Err("CSV waveform table not found. Expected a TIME column and CH1 and/or CH2.".into());
+    }
+    let dt = (times[1] - times[0]).abs();
+    if !dt.is_finite() || dt <= 0.0 { return Err("Invalid sample interval in CSV".into()); }
+    let rate = (1.0 / dt) as f32;
+    let count = ch1.len().max(ch2.len());
+    Ok(Some(LoadedCapture {
+        ch1, ch2, ch1_rate_hz: rate, ch2_rate_hz: rate,
+        duration_s: count as f32 / rate, timebase_s_div: timebase,
+        ch1_volts_div: vdiv1, ch2_volts_div: vdiv2,
+        ch1_probe_factor: probe1, ch2_probe_factor: probe2,
+        ch1_offset_v: offset1, ch2_offset_v: offset2, point_count: count,
+    }))
 }
