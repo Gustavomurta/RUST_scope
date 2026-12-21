@@ -2093,7 +2093,6 @@ struct LoadedCapture {
     ch1_volts_div: f32, ch2_volts_div: f32,
     ch1_probe_factor: f32, ch2_probe_factor: f32,
     ch1_offset_v: f32, ch2_offset_v: f32,
-    point_count: usize,
 }
 
 fn save_capture_csv(app: &OscilloscopeApp) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
@@ -2240,6 +2239,6 @@ fn load_capture_csv() -> Result<Option<LoadedCapture>, Box<dyn std::error::Error
         duration_s: count as f32 / rate, timebase_s_div: timebase,
         ch1_volts_div: vdiv1, ch2_volts_div: vdiv2,
         ch1_probe_factor: probe1, ch2_probe_factor: probe2,
-        ch1_offset_v: offset1, ch2_offset_v: offset2, point_count: count,
+        ch1_offset_v: offset1, ch2_offset_v: offset2,
     }))
 }
