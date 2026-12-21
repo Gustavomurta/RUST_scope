@@ -3,6 +3,7 @@
 Version: 1.5.6
 
 ## Behavior
+
 - Enabling `Use Tektronix TBS1062` starts an asynchronous front-panel setup read.
 - The returned TIMEBASE, CH1 scale/position, and CH2 scale/position update the RUST_Scope controls.
 - RUN, SINGLE, and `ACQUIRE ONCE FROM TBS1062` are held disabled while the setup read is pending.
@@ -10,11 +11,13 @@ Version: 1.5.6
 - Duplicate setup refresh requests are rejected while one is already pending.
 
 ## Preserved behavior
+
 - Windows 11 USBTMC/SCPI communication through the existing nusb/WinUSB path.
 - Sequential CH1 + CH2 acquisition and existing SRI signed-byte waveform decoding.
 - Existing display, controls, cursors, screenshots, and dark/light UI.
 
 ## Validation
+
 Run on Windows 11:
 
 ```powershell

@@ -15,6 +15,7 @@ For the example setup:
 The screenshot/setup annotation from v1.5.3 and the SRI signed-sample acquisition are retained.
 
 Build on Windows 11:
+
 ```powershell
 cargo check
 cargo build --release
