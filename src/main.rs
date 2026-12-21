@@ -1449,7 +1449,10 @@ impl eframe::App for OscilloscopeApp {
                 // - NORMAL: updates only when a valid crossing is possible.
                 // - MANUAL: acquires only when FORCE TRIGGER is pressed.
                 // SINGLE acquires once and freezes the waveform.
-                let elapsed = self.started_at.elapsed().as_secs_f32();
+                // Keep simulation phase calculations bounded. Using the total
+                // elapsed runtime in f32 loses fractional precision over time,
+                // which makes both sampled waveforms visibly jitter/serrate.
+                let elapsed = self.started_at.elapsed().as_secs_f64();
                 let trigger_is_ch1 = self.trigger_source == TriggerSource::Ch1;
                 let source_enabled = if trigger_is_ch1 {
                     self.ch1_enabled
@@ -1466,6 +1469,9 @@ impl eframe::App for OscilloscopeApp {
                 } else {
                     self.ch2_frequency_hz
                 };
+                let source_elapsed_s = phase_time_within_period(elapsed, source_frequency);
+                let ch1_elapsed_s = phase_time_within_period(elapsed, self.ch1_frequency_hz);
+                let ch2_elapsed_s = phase_time_within_period(elapsed, self.ch2_frequency_hz);
                 let rising = self.trigger_slope == TriggerSlope::Rising;
                 let aligned_phase = if source_enabled {
                     trigger_aligned_phase(
@@ -1473,7 +1479,7 @@ impl eframe::App for OscilloscopeApp {
                         source_frequency,
                         self.trigger_level_v,
                         rising,
-                        elapsed,
+                        source_elapsed_s,
                     )
                 } else {
                     None
@@ -1518,7 +1524,7 @@ impl eframe::App for OscilloscopeApp {
                         self.ch1_amplitude_v,
                         self.ch1_frequency_hz,
                         ch1_phase,
-                        elapsed,
+                        ch1_elapsed_s,
                     );
                     self.ch2_samples = capture_wave(
                         CAPTURE_SAMPLES,
@@ -1526,7 +1532,7 @@ impl eframe::App for OscilloscopeApp {
                         self.ch2_amplitude_v,
                         self.ch2_frequency_hz,
                         ch2_phase,
-                        elapsed,
+                        ch2_elapsed_s,
                     );
                     self.view_center_s = self.record_duration_s * 0.5;
 
@@ -1753,6 +1759,16 @@ fn draw_graticule(
         [Pos2::new(rect.left(), center.y), Pos2::new(rect.right(), center.y)],
         Stroke::new(1.5_f32, Color32::from_gray(95)),
     );
+}
+
+// Reduce elapsed runtime to the current signal period before using f32
+// sample-time arithmetic. This prevents long-running simulation phase drift.
+fn phase_time_within_period(elapsed_s: f64, frequency_hz: f32) -> f32 {
+    if !elapsed_s.is_finite() || !frequency_hz.is_finite() || frequency_hz <= 0.0 {
+        return 0.0;
+    }
+    let period_s = 1.0 / frequency_hz as f64;
+    elapsed_s.rem_euclid(period_s) as f32
 }
 
 // Calculates the phase required for the trigger-source signal to cross
