@@ -630,7 +630,6 @@ impl eframe::App for OscilloscopeApp {
                         }
                     }
                 }
-                ui.weak(&self.acquisition_status);
                 ui.add_space(12.0);
                 ui.heading("CHANNELS");
                 ui.separator();
@@ -1058,6 +1057,7 @@ impl eframe::App for OscilloscopeApp {
                         }
                     });
                 });
+                ui.label(&self.acquisition_status);
             });
 
         egui::CentralPanel::default()
