@@ -572,6 +572,7 @@ impl eframe::App for OscilloscopeApp {
                         self.acquisition_status = if self.tek_acquiring { "Stopping after current USB transfer...".into() } else { "Acquisition stopped".into() };
                     }
                     if ui.add_enabled(!tek_setup_pending, egui::Button::new("SINGLE")).clicked() {
+                        self.capture_loaded = false;
                         self.started_at = Instant::now();
                         if self.tek_mode {
                             self.start_tek_worker(false);
@@ -614,6 +615,7 @@ impl eframe::App for OscilloscopeApp {
                 let source_changed = ui.radio_value(&mut selected_source, 0, "Use Tektronix TBS1062").changed()
                     | ui.radio_value(&mut selected_source, 1, "Simulation").changed();
                 if source_changed {
+                    self.capture_loaded = false;
                     let use_tek = selected_source == 0;
                     if use_tek != self.tek_mode {
                         self.tek_mode = use_tek;
