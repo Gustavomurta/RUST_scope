@@ -100,7 +100,7 @@ struct OscilloscopeApp {
     acquisition_time: DateTime<Local>,
     screenshot_status: String,
     screenshot_status_until: Option<std::time::Instant>,
-    screenshot_directory: String,
+    screenshot_path_pending: Option<std::path::PathBuf>,
     capture_file_status: String,
     capture_loaded: bool,
     ch1_samples: Vec<f32>,
@@ -172,13 +172,7 @@ impl Default for OscilloscopeApp {
             acquisition_time: Local::now(),
             screenshot_status: String::new(),
             screenshot_status_until: None,
-            screenshot_directory: std::env::current_exe()
-                .ok()
-                .and_then(|path| path.parent().map(|parent| parent.to_path_buf()))
-                .or_else(|| std::env::current_dir().ok())
-                .unwrap_or_else(|| std::path::PathBuf::from("."))
-                .display()
-                .to_string(),
+            screenshot_path_pending: None,
             capture_file_status: String::new(),
             capture_loaded: false,
             ch1_samples: Vec::new(),
@@ -534,16 +528,18 @@ impl eframe::App for OscilloscopeApp {
             }
         });
         if let Some(image) = screenshot_image {
-            match save_viewport_jpg(&image, &self.screenshot_directory) {
-                Ok(path) => {
-                    self.screenshot_status = format!("JPG saved: {}", path.display());
+            if let Some(path) = self.screenshot_path_pending.take() {
+                match save_viewport_jpg(&image, &path) {
+                    Ok(path) => {
+                        self.screenshot_status = format!("JPG saved: {}", path.file_name().and_then(|name| name.to_str()).unwrap_or("screenshot.jpg"));
+                    }
+                    Err(error) => {
+                        self.screenshot_status = format!("Error saving JPG: {error}");
+                    }
                 }
-                Err(error) => {
-                    self.screenshot_status = format!("Error saving JPG: {error}");
-                }
+                self.screenshot_status_until =
+                    Some(std::time::Instant::now() + std::time::Duration::from_secs(15));
             }
-            self.screenshot_status_until =
-                Some(std::time::Instant::now() + std::time::Duration::from_secs(15));
         }
 
         // SINGLE requests exactly one new acquisition in this update.
@@ -1024,12 +1020,6 @@ impl eframe::App for OscilloscopeApp {
                 ui.add_space(12.0);
                 ui.heading("SCREENSHOT");
                 ui.separator();
-                ui.label("Destination folder:");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.screenshot_directory)
-                        .desired_width(f32::INFINITY),
-                );
-
                 if self.screenshot_status_until.is_some_and(|until| std::time::Instant::now() >= until) {
                     self.screenshot_status.clear();
                     self.screenshot_status_until = None;
@@ -1095,13 +1085,21 @@ impl eframe::App for OscilloscopeApp {
                     if !self.tek_mode { ui.weak("SIM: 200 kS/s, 1 s record/channel"); }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("SAVE SCREENSHOT").clicked() {
-                            self.screenshot_status = "Capturing screenshot...".to_owned();
-                            self.screenshot_status_until = Some(
-                                std::time::Instant::now() + std::time::Duration::from_secs(15)
-                            );
-                            ctx.send_viewport_cmd(
-                                egui::ViewportCommand::Screenshot(Default::default())
-                            );
+                            let default_name = format!("Rust_scope_{}.jpg", Local::now().format("%Y%m%d_%H%M%S"));
+                            if let Some(path) = rfd::FileDialog::new()
+                                .set_file_name(&default_name)
+                                .add_filter("JPEG image", &["jpg", "jpeg"])
+                                .save_file()
+                            {
+                                self.screenshot_path_pending = Some(path);
+                                self.screenshot_status = "Capturing screenshot...".to_owned();
+                                self.screenshot_status_until = Some(
+                                    std::time::Instant::now() + std::time::Duration::from_secs(15)
+                                );
+                                ctx.send_viewport_cmd(
+                                    egui::ViewportCommand::Screenshot(Default::default())
+                                );
+                            }
                         }
                         if !self.screenshot_status.is_empty() {
                             ui.weak(&self.screenshot_status);
@@ -1707,7 +1705,7 @@ fn format_timebase(seconds: f32) -> String {
 
 fn save_viewport_jpg(
     image: &egui::ColorImage,
-    destination_directory: &str,
+    path: &std::path::Path,
 ) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
     let width = image.size[0] as u32;
     let height = image.size[1] as u32;
@@ -1723,18 +1721,8 @@ fn save_viewport_jpg(
         ImageBuffer::from_raw(width, height, rgb_pixels)
             .ok_or("Could not convert captured image")?;
 
-    let filename = format!(
-        "Rust_scope_{}.jpg",
-        Local::now().format("%Y%m%d_%H%M%S")
-    );
-    let directory = std::path::Path::new(destination_directory.trim());
-    if destination_directory.trim().is_empty() {
-        return Err("Enter the screenshot destination folder".into());
-    }
-    let path = directory.join(filename);
-    rgb_image.save_with_format(&path, image::ImageFormat::Jpeg)?;
-
-    Ok(path)
+    rgb_image.save_with_format(path, image::ImageFormat::Jpeg)?;
+    Ok(path.to_path_buf())
 }
 
 
