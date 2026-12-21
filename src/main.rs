@@ -755,7 +755,12 @@ impl eframe::App for OscilloscopeApp {
                     1e-3, 2.5e-3, 5e-3, 10e-3, 25e-3, 50e-3, 100e-3, 250e-3, 500e-3,
                     1.0, 2.5, 5.0, 10.0, 25.0, 50.0,
                 ];
-                if self.tek_mode {
+                if self.capture_loaded {
+                    // A loaded CSV owns its horizontal scale. Do not snap it
+                    // to the nearest hardware/simulator preset.
+                    ui.label(format!("{} /div", format_timebase(self.timebase_ms_div / 1000.0)));
+                    ui.weak("Loaded capture: original file TIMEBASE");
+                } else if self.tek_mode {
                     let mut selected = TIMEBASE_OPTIONS_S.iter().enumerate()
                         .min_by(|(_, a), (_, b)| (*a - self.timebase_ms_div / 1000.0).abs()
                             .total_cmp(&(*b - self.timebase_ms_div / 1000.0).abs()))
