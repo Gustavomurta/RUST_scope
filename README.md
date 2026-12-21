@@ -65,6 +65,7 @@ Start with the [documentation index](docs/README.md).
 - [Acquisition System](docs/ACQUISITION.md)
 - [Development History](docs/DEVELOPMENT_HISTORY.md)
 - [Changelog](CHANGELOG.md)
+- [Sample Captures](samples/captures/README.md)
 
 ## Project information
 
