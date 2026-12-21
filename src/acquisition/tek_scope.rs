@@ -397,7 +397,10 @@ impl TekScope {
         }
         let name = channel.scpi_name();
         self.tmc.send_scpi(&format!("{name}:PROBE {probe_factor:.0}"))?;
-        let actual = parse_scpi_number(&self.tmc.query(&format!("{name}:PROBE?"))?, &format!("{name}:PROBE?"))?;
+        // Query the complete channel response: on some TBS firmware the
+        // PROBE? response includes the command header, while CHx? is parsed
+        // consistently by parse_channel_settings().
+        let (actual, scale, position) = parse_channel_settings(&self.tmc.query(&format!("{name}?"))?)?;
         if (actual - probe_factor).abs() > 0.001 {
             return Err(TekError::Protocol(format!(
                 "{name}:PROBE was not applied: requested {probe_factor:.0}X, instrument reports {actual:.0}X"
@@ -405,8 +408,16 @@ impl TekScope {
         }
         if let Some(setup) = self.setup_cache.as_mut() {
             match channel {
-                Channel::Ch1 => setup.ch1_probe_factor = actual,
-                Channel::Ch2 => setup.ch2_probe_factor = actual,
+                Channel::Ch1 => {
+                    setup.ch1_probe_factor = actual;
+                    setup.ch1_volts_per_div = scale;
+                    setup.ch1_position_div = position;
+                }
+                Channel::Ch2 => {
+                    setup.ch2_probe_factor = actual;
+                    setup.ch2_volts_per_div = scale;
+                    setup.ch2_position_div = position;
+                }
             }
         }
         match channel {
