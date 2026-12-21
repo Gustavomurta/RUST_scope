@@ -361,7 +361,7 @@ impl eframe::App for OscilloscopeApp {
                 // A loaded CSV owns the displayed setup. Ignore any delayed
                 // front-panel response so it cannot overwrite the file values.
                 if !self.capture_loaded {
-     = (self.ch1_probe_factor - setup.ch1_probe_factor as f32).abs() > 0.001
+                    let probe_changed = (self.ch1_probe_factor - setup.ch1_probe_factor as f32).abs() > 0.001
                         || (self.ch2_probe_factor - setup.ch2_probe_factor as f32).abs() > 0.001;
                     self.timebase_ms_div = (setup.timebase_s_div * 1000.0) as f32;
                     self.ch1_probe_factor = setup.ch1_probe_factor as f32;
@@ -389,7 +389,6 @@ impl eframe::App for OscilloscopeApp {
                             setup.ch1_probe_factor, setup.ch2_probe_factor,
                         );
                     }
-                }
                 }
             }
             Some(Ok(Err(error))) => {
