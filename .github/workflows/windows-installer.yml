@@ -33,7 +33,6 @@ jobs:
           }
 
           New-Item -ItemType Directory -Force -Path dist/package | Out-Null
-          Copy-Item "target/release/rust_scope.exe" "dist/rust_scope.exe"
           Copy-Item "target/release/rust_scope.exe" "dist/package/rust_scope.exe"
           Copy-Item "README.md" "dist/package/README.md"
           Copy-Item "LICENSE" "dist/package/LICENSE"
@@ -43,14 +42,12 @@ jobs:
           "VERSION=$version" >> $env:GITHUB_ENV
           "ZIP_NAME=$zipName" >> $env:GITHUB_ENV
 
-      - name: Upload build files for manual testing
+      - name: Upload portable package for manual testing
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: RUST_scope_Windows_x64_test
-          path: |
-            dist/rust_scope.exe
-            dist/${{ env.ZIP_NAME }}
+          path: dist/${{ env.ZIP_NAME }}
           if-no-files-found: error
           retention-days: 14
 
@@ -60,6 +57,4 @@ jobs:
         with:
           name: RUST_scope v${{ env.VERSION }}
           generate_release_notes: true
-          files: |
-            dist/rust_scope.exe
-            dist/${{ env.ZIP_NAME }}
+          files: dist/${{ env.ZIP_NAME }}
