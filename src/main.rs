@@ -2164,6 +2164,11 @@ fn load_capture_csv() -> Result<Option<LoadedCapture>, Box<dyn std::error::Error
     let mut vdiv2 = 2.0_f32;
     let mut probe1 = 1.0_f32;
     let mut probe2 = 1.0_f32;
+    // TekScope exports a single global Probe Attenuation field. Its
+    // waveform values are normalized here to the probe-tip voltage.
+    // RUST_scope exports per-channel fields and already stores volts, so
+    // those files must not be scaled a second time.
+    let mut tek_scope_probe_factor: Option<f32> = None;
     let mut offset1 = 0.0_f32;
     let mut offset2 = 0.0_f32;
     let mut in_data = false;
@@ -2183,7 +2188,19 @@ fn load_capture_csv() -> Result<Option<LoadedCapture>, Box<dyn std::error::Error
         } else if upper.starts_with("PROBE ATTENUATION CH1,") {
             if let Ok(v) = value.trim_end_matches('X').parse() { probe1 = v; }
         } else if upper.starts_with("PROBE ATTENUATION CH2,") {
-            if let Ok(v) = value.trim_end_matches('X').parse() { probe2 = v; }
+            if let Ok(v) = value.trim().trim_matches('"').trim_end_matches('X').parse::<f32>() {
+                if v.is_finite() && v > 0.0 { probe2 = v; }
+            }
+        } else if upper.starts_with("PROBE ATTENUATION,") {
+            // Original TekScope CSV uses the singular global field
+            // (for example: Probe Attenuation,10X or 100X).
+            if let Ok(v) = value.trim().trim_matches('"').trim_end_matches('X').parse::<f32>() {
+                if v.is_finite() && v > 0.0 {
+                    tek_scope_probe_factor = Some(v);
+                    probe1 = v;
+                    probe2 = v;
+                }
+            }
         } else if upper.starts_with("VERTICAL POSITION CH1,") {
             if let Ok(v) = value.parse() { offset1 = v; }
         } else if upper.starts_with("VERTICAL POSITION CH2,") {
@@ -2200,10 +2217,16 @@ fn load_capture_csv() -> Result<Option<LoadedCapture>, Box<dyn std::error::Error
         let Some(t) = fields.first().and_then(|v| v.parse::<f64>().ok()) else { continue; };
         times.push(t);
         if let Some(col) = ch1_col {
-            if let Some(v) = fields.get(col).and_then(|v| v.parse::<f32>().ok()) { ch1.push(v); }
+            if let Some(mut v) = fields.get(col).and_then(|v| v.parse::<f32>().ok()) {
+                if let Some(factor) = tek_scope_probe_factor { v /= factor; }
+                ch1.push(v);
+            }
         }
         if let Some(col) = ch2_col {
-            if let Some(v) = fields.get(col).and_then(|v| v.parse::<f32>().ok()) { ch2.push(v); }
+            if let Some(mut v) = fields.get(col).and_then(|v| v.parse::<f32>().ok()) {
+                if let Some(factor) = tek_scope_probe_factor { v /= factor; }
+                ch2.push(v);
+            }
         }
     }
     if times.len() < 2 || (ch1.is_empty() && ch2.is_empty()) {
