@@ -8,7 +8,59 @@
 - Tektronix TBS1062 oscilloscope (for physical-instrument acquisition).
 - USB cable for connecting the oscilloscope to the PC.
 
-## 2. Install the WinUSB driver
+## 2. Install Rust on Windows
+
+**This section is for users who want to build RUST_scope from source.** If you only want to run an already-built `rust_scope.exe`, installing Rust is not required.
+
+Rust is installed with the official **rustup** installer. The steps below are intended for Windows 10/11 64-bit.
+
+### Step 1 — Install the Microsoft C++ build tools
+
+Rust's Windows MSVC toolchain needs Microsoft's C++ linker and Windows SDK.
+
+1. Open the [Visual Studio downloads page](https://visualstudio.microsoft.com/downloads/).
+2. Download **Visual Studio Community** (the free edition for individual developers) or the **Build Tools for Visual Studio**.
+3. Run the installer.
+4. In the Workloads tab, select **Desktop development with C++**.
+5. Make sure the MSVC C++ build tools and a Windows 10 or Windows 11 SDK are selected.
+6. Click **Install** and wait for setup to finish.
+
+If Visual Studio Community is already installed, open **Visual Studio Installer**, choose **Modify**, and select **Desktop development with C++**. You do not need to install a second copy of Visual Studio just for Rust.
+
+### Step 2 — Install Rust
+
+1. Open the official [Rust installation page](https://rust-lang.org/tools/install/).
+2. Download the **rustup-init.exe (x64)** installer for a standard 64-bit Windows PC.
+3. Run the downloaded installer.
+4. Accept the default installation options. The recommended default for Windows is the **stable MSVC toolchain**.
+5. When the installer finishes, close and reopen PowerShell or Windows Terminal so the updated PATH is loaded.
+
+Use only the official Rust website for the installer. Do not download Rust installers from third-party sites.
+
+### Step 3 — Check that Rust is installed
+
+1. Open **Windows Terminal** or **PowerShell**.
+2. Type the following commands, one at a time:
+
+```powershell
+rustc --version
+cargo --version
+rustup show
+```
+
+If the installation succeeded, the first two commands display version numbers. `rustc` is the Rust compiler; `cargo` downloads dependencies and builds the project.
+
+If Windows says that a command is not recognized, close and reopen the terminal. If the problem remains, check that `%USERPROFILE%\\.cargo\\bin` is in the user's PATH.
+
+### Step 4 — Download and build RUST_scope
+
+After Rust is installed, follow the project download and build instructions in the next sections of this guide. You do not need to install Rust again for future builds; use `rustup update` occasionally to update the toolchain.
+
+Official references:
+- [Rust installation (rust-lang.org)](https://rust-lang.org/tools/install/)
+- [Microsoft: Set up Rust on Windows](https://learn.microsoft.com/en-us/windows/dev-environment/rust/setup)
+
+## 3. Install the WinUSB driver
 
 **Installing the WinUSB driver is necessary for Windows to recognize and communicate with the Tektronix TBS1062 through RUST_scope.**
 
@@ -25,7 +77,7 @@ After installing the driver:
 
 **Important:** Select the Tektronix TBS1062 carefully in Zadig. Installing or replacing the driver for the wrong USB device may affect that device's normal operation.
 
-## 3. Download the project
+## 4. Download the project
 
 Clone the repository:
 
@@ -34,7 +86,7 @@ git clone https://github.com/Gustavomurta/RUST_scope.git
 cd RUST_scope
 ```
 
-## 4. Build the application
+## 5. Build the application
 
 Check the Rust installation:
 
@@ -62,7 +114,7 @@ To run it from the project directory:
 cargo run --release
 ```
 
-## 5. Connect the oscilloscope
+## 6. Connect the oscilloscope
 
 1. Power on the TBS1062.
 2. Connect it to the PC using USB.
@@ -71,7 +123,7 @@ cargo run --release
 
 The internal simulator can be used without a physical oscilloscope.
 
-## 6. Troubleshooting
+## 7. Troubleshooting
 
 ### The TBS1062 is not detected
 
@@ -93,7 +145,7 @@ The internal simulator can be used without a physical oscilloscope.
 - Verify that the correct acquisition source is selected.
 - Confirm that the oscilloscope is operating normally and that the selected channel has a valid signal.
 
-## 7. Electrical safety warning
+## 8. Electrical safety warning
 
 **DANGER — RISK OF ELECTRIC SHOCK**
 
