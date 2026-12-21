@@ -57,6 +57,7 @@ The executable is generated at `target\release\rust_scope.exe`.
 
 Start with the [documentation index](docs/README.md).
 
+- [Getting Started](docs/GETTING_STARTED.md)
 - [User Manual](docs/USER_MANUAL.md)
 - [Installation Guide](docs/INSTALLATION.md)
 - [Software Architecture](docs/ARCHITECTURE.md)
