@@ -10,22 +10,23 @@
 
 ## 2. Install Rust on Windows
 
-**This section is for users who want to build RUST_scope from source.** If you only want to run an already-built `rust_scope.exe`, installing Rust is not required.
+**This section is for users who want to build RUST_scope from source.** If you only want to run an already-built `rust_scope.exe`, you do not need Rust, Cargo, or the Microsoft C++ build tools.
 
 Rust is installed with the official **rustup** installer. The steps below are intended for Windows 10/11 64-bit.
 
-### Step 1 — Install the Microsoft C++ build tools
+### Step 1 — Check the Microsoft C++ build tools (required for building with MSVC)
 
-Rust's Windows MSVC toolchain needs Microsoft's C++ linker and Windows SDK.
+**You do not need to install the full Visual Studio IDE.** The Rust stable MSVC toolchain needs the Microsoft C++ linker (MSVC) and a Windows SDK. These components are installed either with Visual Studio Community or with the standalone Build Tools for Visual Studio.
 
-1. Open the [Visual Studio downloads page](https://visualstudio.microsoft.com/downloads/).
-2. Download **Visual Studio Community** (the free edition for individual developers) or the **Build Tools for Visual Studio**.
-3. Run the installer.
-4. In the Workloads tab, select **Desktop development with C++**.
-5. Make sure the MSVC C++ build tools and a Windows 10 or Windows 11 SDK are selected.
-6. Click **Install** and wait for setup to finish.
+If the required components are already installed on your PC, skip to Step 2. If you are not sure, follow the check below:
 
-If Visual Studio Community is already installed, open **Visual Studio Installer**, choose **Modify**, and select **Desktop development with C++**. You do not need to install a second copy of Visual Studio just for Rust.
+1. Open **Visual Studio Installer** from the Windows Start menu.
+2. Find your Visual Studio or Build Tools installation and click **Modify**.
+3. Check whether **Desktop development with C++** is selected.
+4. Confirm that the MSVC C++ build tools and a Windows 10 or Windows 11 SDK are selected in the installation details.
+5. If they are missing, select them and click **Install** (or **Modify**) to add the components.
+
+If Visual Studio Community is not installed, you can install either **Visual Studio Community** or the smaller **Build Tools for Visual Studio** from the [Visual Studio downloads page](https://visualstudio.microsoft.com/downloads/). Select the **Desktop development with C++** workload. You do not need to install a second copy of Visual Studio if the required C++ components are already present.
 
 ### Step 2 — Install Rust
 
