@@ -656,7 +656,9 @@ impl eframe::App for OscilloscopeApp {
                     ui.colored_label(CH1_COLOR, "CH1");
                 });
                 let probe_options = [1.0_f32, 10.0, 100.0];
-                let mut ch1_probe_index = probe_options.iter().position(|value| (*value - self.ch1_probe_factor).abs() < 0.01).unwrap_or(0);
+                let mut ch1_probe_index = probe_options.iter().enumerate()
+                    .min_by(|(_, a), (_, b)| (**a - self.ch1_probe_factor).abs().total_cmp(&(**b - self.ch1_probe_factor).abs()))
+                    .map(|(index, _)| index).unwrap_or(0);
                 egui::ComboBox::from_id_salt("ch1_probe_attenuation")
                     .selected_text(format!("{:.0}X", self.ch1_probe_factor))
                     .show_ui(ui, |ui| {
@@ -724,7 +726,9 @@ impl eframe::App for OscilloscopeApp {
                     ui.checkbox(&mut self.ch2_enabled, "");
                     ui.colored_label(CH2_COLOR, "CH2");
                 });
-                let mut ch2_probe_index = probe_options.iter().position(|value| (*value - self.ch2_probe_factor).abs() < 0.01).unwrap_or(0);
+                let mut ch2_probe_index = probe_options.iter().enumerate()
+                    .min_by(|(_, a), (_, b)| (**a - self.ch2_probe_factor).abs().total_cmp(&(**b - self.ch2_probe_factor).abs()))
+                    .map(|(index, _)| index).unwrap_or(0);
                 egui::ComboBox::from_id_salt("ch2_probe_attenuation")
                     .selected_text(format!("{:.0}X", self.ch2_probe_factor))
                     .show_ui(ui, |ui| {
