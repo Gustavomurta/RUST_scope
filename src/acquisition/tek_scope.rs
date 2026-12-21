@@ -34,6 +34,58 @@ impl Channel {
         match self { Self::Ch1 => "CH1", Self::Ch2 => "CH2" }
     }
 }
+ 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TriggerSource { Ch1, Ch2 }
+
+impl TriggerSource {
+    fn scpi_name(self) -> &'static str {
+        match self { Self::Ch1 => "CH1", Self::Ch2 => "CH2" }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TriggerSlope { Rising, Falling }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TriggerMode { Auto, Normal }
+
+#[derive(Debug, Clone, Copy)]
+pub struct TriggerSetup {
+    pub source: TriggerSource,
+    pub slope: TriggerSlope,
+    pub mode: TriggerMode,
+    pub level_v: f64,
+}
+
+fn parse_trigger_setup(tmc: &mut Tmc) -> Result<TriggerSetup, TekError> {
+    let source_text = String::from_utf8_lossy(&tmc.query("TRIGGER:MAIN:EDGE:SOURCE?")?).trim().to_ascii_uppercase();
+    let source = match source_text.as_str() {
+        "CH1" => TriggerSource::Ch1,
+        "CH2" => TriggerSource::Ch2,
+        other => return Err(TekError::Parse(format!("unsupported trigger source: {other}"))),
+    };
+    let slope_text = String::from_utf8_lossy(&tmc.query("TRIGGER:MAIN:EDGE:SLOPE?")?).trim().to_ascii_uppercase();
+    let slope = match slope_text.as_str() {
+        "RIS" | "RISE" | "RISING" => TriggerSlope::Rising,
+        "FALL" | "FALLING" => TriggerSlope::Falling,
+        other => return Err(TekError::Parse(format!("unsupported trigger slope: {other}"))),
+    };
+    let mode_text = String::from_utf8_lossy(&tmc.query("TRIGGER:MAIN:MODE?")?).trim().to_ascii_uppercase();
+    let mode = match mode_text.as_str() {
+        "AUTO" => TriggerMode::Auto,
+        "NORM" | "NORMAL" => TriggerMode::Normal,
+        other => return Err(TekError::Parse(format!("unsupported trigger mode: {other}"))),
+    };
+    let level_response = tmc.query("TRIGGER:MAIN:LEVEL?")?;
+    let level_text = String::from_utf8_lossy(&level_response);
+    let level_v = level_text.trim().parse::<f64>().map_err(|e|
+        TekError::Parse(format!("TRIGGER:MAIN:LEVEL? returned {:?}: {e}", level_text.trim())))?;
+    if !level_v.is_finite() {
+        return Err(TekError::Parse(format!("invalid trigger level: {level_v}")));
+    }
+    Ok(TriggerSetup { source, slope, mode, level_v })
+}
 
 #[derive(Debug, Clone)]
 #[allow(dead_code)] // Calibration and preamble fields are intentionally retained for future use.
@@ -53,6 +105,8 @@ pub struct Waveform {
     pub position_div: f64,
     /// Main horizontal timebase queried from the oscilloscope (seconds/division).
     pub timebase_s_div: f64,
+    /// Probe attenuation factor read from the TBS1062 front panel.
+    pub probe_factor: f64,
     pub channel: Channel,
 }
 
@@ -182,44 +236,52 @@ fn open_tmc() -> Result<Tmc, TekError> {
     Ok(Tmc { reader, writer, tag: 0 })
 }
 
-fn parse_channel_settings(bytes: &[u8]) -> Result<(f64, f64), TekError> {
+fn parse_channel_settings(bytes: &[u8]) -> Result<(f64, f64, f64), TekError> {
     let text = String::from_utf8_lossy(bytes);
     let trimmed = text.trim();
 
-    // With HEADER OFF and VERBOSE OFF, the TBS1062 answers CHx? with
-    // a positional list: PROBE;CURRENTPROBE;SCALE;POSITION;
-    // COUPLING;BANDWIDTH;INVERT;YUNIT.
+    // With HEADER OFF and VERBOSE OFF, CHx? returns:
+    // PROBE;CURRENTPROBE;SCALE;POSITION;COUPLING;BANDWIDTH;INVERT;YUNIT.
     // Example: 1.0E1;1.0E1;5.0E0;2.0E0;DC;OFF;OFF;"V"
     let fields: Vec<&str> = trimmed.split(';').map(str::trim).collect();
-    let (scale, position) = if fields.len() >= 4
+    let (probe_factor, scale, position) = if fields.len() >= 4
+        && fields[0].parse::<f64>().is_ok()
         && fields[2].parse::<f64>().is_ok()
         && fields[3].parse::<f64>().is_ok()
     {
-        (fields[2].parse::<f64>().unwrap(), fields[3].parse::<f64>().unwrap())
+        (
+            fields[0].parse::<f64>().unwrap(),
+            fields[2].parse::<f64>().unwrap(),
+            fields[3].parse::<f64>().unwrap(),
+        )
     } else {
-        // Compatibility with VERBOSE responses, which include
-        // the SCALE and POSITION field names.
-        let upper = trimmed.to_ascii_uppercase();
+        // VERBOSE responses use named fields. Match complete field names so
+        // PROBE does not accidentally match CURRENTPROBE.
         let get = |key: &str| -> Result<f64, TekError> {
-            let at = upper.find(key)
-                .ok_or_else(|| TekError::Parse(format!("CHx? response is missing {key}: {trimmed}")))?
-                + key.len();
-            let tail = trimmed[at..].trim_start();
-            let tail = tail.strip_prefix('=').unwrap_or(tail).trim_start();
-            let tail = tail.strip_prefix(' ').unwrap_or(tail).trim_start();
-            let token: String = tail.chars()
-                .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '+' | '-' | 'E' | 'e'))
-                .collect();
-            token.parse::<f64>()
-                .map_err(|e| TekError::Parse(format!("{key}: {e}; response: {trimmed}")))
+            for field in trimmed.split(';') {
+                let field = field.trim();
+                let upper = field.to_ascii_uppercase();
+                if upper == key || upper.starts_with(&format!("{key} ")) || upper.starts_with(&format!("{key}=")) || upper.starts_with(&format!("{key}:")) {
+                    let tail = field[key.len()..].trim_start();
+                    let tail = tail.strip_prefix('=').or_else(|| tail.strip_prefix(':')).unwrap_or(tail).trim_start();
+                    let token: String = tail.chars()
+                        .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '+' | '-' | 'E' | 'e'))
+                        .collect();
+                    return token.parse::<f64>()
+                        .map_err(|e| TekError::Parse(format!("{key}: {e}; response: {trimmed}")));
+                }
+            }
+            Err(TekError::Parse(format!("CHx? response is missing {key}: {trimmed}")))
         };
-        (get("SCALE")?, get("POSITION")?)
+        (get("PROBE")?, get("SCALE")?, get("POSITION")?)
     };
 
-    if !scale.is_finite() || scale <= 0.0 || !position.is_finite() {
-        return Err(TekError::Parse(format!("invalid SCALE/POSITION: {trimmed}")));
+    if !probe_factor.is_finite() || probe_factor <= 0.0
+        || !scale.is_finite() || scale <= 0.0 || !position.is_finite()
+    {
+        return Err(TekError::Parse(format!("invalid PROBE/SCALE/POSITION: {trimmed}")));
     }
-    Ok((scale, position))
+    Ok((probe_factor, scale, position))
 }
 
 fn parse_scpi_number(bytes: &[u8], command: &str) -> Result<f64, TekError> {
@@ -238,6 +300,7 @@ fn acquire_on_session(
     timebase_s_div: f64,
     volts_per_div: f64,
     position_div: f64,
+    probe_factor: f64,
     cached_scale: Option<Scale>,
 ) -> Result<(Waveform, Scale), TekError> {
     let channel_started = Instant::now();
@@ -255,11 +318,23 @@ fn acquire_on_session(
             parse_preamble(&preamble)?
         }
     };
+    if timing_trace_enabled() {
+        eprintln!(
+            "[WFMPre] {:?}: points={} YMULT={:.9e} YZERO={:.9e} YOFF={:.6}",
+            channel, scale.points, scale.y_multiplier, scale.y_zero, scale.y_offset
+        );
+    }
     let curve_started = Instant::now();
     let raw_response = tmc.query("CURVE?")?;
     let raw = parse_ieee_block(&raw_response)?;
     if timing_trace_enabled() {
-        eprintln!("[USBTMC timing] {:?} CURVE payload: {} samples, {:.3} ms; channel total: {:.3} ms", channel, raw.len(), curve_started.elapsed().as_secs_f64() * 1000.0, channel_started.elapsed().as_secs_f64() * 1000.0);
+        let (raw_min, raw_max) = raw.iter().map(|&v| v as i8 as i16)
+            .fold((i16::MAX, i16::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        eprintln!(
+            "[USBTMC timing] {:?} CURVE payload: {} samples, {:.3} ms; signed raw range={}..{}; channel total: {:.3} ms",
+            channel, raw.len(), curve_started.elapsed().as_secs_f64() * 1000.0,
+            raw_min, raw_max, channel_started.elapsed().as_secs_f64() * 1000.0
+        );
     }
     if raw.len() != scale.points {
         return Err(TekError::Parse(format!("preamble reports {} points, but CURVE? returned {}", scale.points, raw.len())));
@@ -267,13 +342,21 @@ fn acquire_on_session(
     // TekScope's Wireshark trace uses SRI (signed integer), WIDTH 1.
     // Interpret each byte as an i8; treating it as u8 creates a 128-count
     // discontinuity at the sign boundary and produces false spikes/noise.
-    let samples_v = raw.iter().map(|&sample| {
+    let samples_v: Vec<f32> = raw.iter().map(|&sample| {
         ((sample as i8 as f64 - scale.y_offset) * scale.y_multiplier + scale.y_zero) as f32
     }).collect();
+    if timing_trace_enabled() {
+        let (volts_min, volts_max) = samples_v.iter().copied()
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        eprintln!(
+            "[WAVEFORM] {:?}: volts range={:.6}..{:.6} V; front-panel scale={:.6} V/div position={:+.4} div",
+            channel, volts_min, volts_max, volts_per_div, position_div
+        );
+    }
     let waveform = Waveform {
         samples_v, x_increment_s: scale.x_increment, x_zero_s: scale.x_zero,
         y_multiplier: scale.y_multiplier, y_zero: scale.y_zero, y_offset: scale.y_offset,
-        volts_per_div, position_div, timebase_s_div, channel,
+        volts_per_div, position_div, timebase_s_div, probe_factor, channel,
     };
     Ok((waveform, scale))
 }
@@ -283,10 +366,13 @@ fn acquire_on_session(
 #[derive(Debug, Clone, Copy)]
 pub struct ScopeSetup {
     pub timebase_s_div: f64,
+    pub ch1_probe_factor: f64,
     pub ch1_volts_per_div: f64,
     pub ch1_position_div: f64,
+    pub ch2_probe_factor: f64,
     pub ch2_volts_per_div: f64,
     pub ch2_position_div: f64,
+    pub trigger: TriggerSetup,
 }
 
 pub struct TekScope {
@@ -302,6 +388,43 @@ impl TekScope {
         let mut tmc = open_tmc()?;
         tmc.send_scpi("HEADER OFF;VERBOSE OFF")?;
         Ok(Self { tmc, setup_cache: None, ch1_scale_cache: None, ch2_scale_cache: None })
+    }
+
+    /// Set a channel's probe attenuation and verify the instrument readback.
+    pub fn set_channel_probe_factor(&mut self, channel: Channel, probe_factor: f64) -> Result<(), TekError> {
+        if ![1.0, 10.0, 100.0].contains(&probe_factor) {
+            return Err(TekError::Parse(format!("unsupported probe attenuation: {probe_factor}X")));
+        }
+        let name = channel.scpi_name();
+        self.tmc.send_scpi(&format!("{name}:PROBE {probe_factor:.0}"))?;
+        // Query the complete channel response: on some TBS firmware the
+        // PROBE? response includes the command header, while CHx? is parsed
+        // consistently by parse_channel_settings().
+        let (actual, scale, position) = parse_channel_settings(&self.tmc.query(&format!("{name}?"))?)?;
+        if (actual - probe_factor).abs() > 0.001 {
+            return Err(TekError::Protocol(format!(
+                "{name}:PROBE was not applied: requested {probe_factor:.0}X, instrument reports {actual:.0}X"
+            )));
+        }
+        if let Some(setup) = self.setup_cache.as_mut() {
+            match channel {
+                Channel::Ch1 => {
+                    setup.ch1_probe_factor = actual;
+                    setup.ch1_volts_per_div = scale;
+                    setup.ch1_position_div = position;
+                }
+                Channel::Ch2 => {
+                    setup.ch2_probe_factor = actual;
+                    setup.ch2_volts_per_div = scale;
+                    setup.ch2_position_div = position;
+                }
+            }
+        }
+        match channel {
+            Channel::Ch1 => self.ch1_scale_cache = None,
+            Channel::Ch2 => self.ch2_scale_cache = None,
+        }
+        Ok(())
     }
 
     /// Set a channel's vertical scale and verify it by reading the instrument back.
@@ -355,7 +478,73 @@ impl TekScope {
                 Channel::Ch2 => setup.ch2_position_div = actual,
             }
         }
+        // POSITION changes YOFF in WFMPre on the TBS1062. Force the next
+        // acquisition to read a fresh preamble for this channel.
+        match channel {
+            Channel::Ch1 => self.ch1_scale_cache = None,
+            Channel::Ch2 => self.ch2_scale_cache = None,
+        }
         Ok(())
+    }
+
+    /// Apply all trigger controls as one transaction while acquisition is stopped.
+    /// The instrument is restarted even when applying or reading back the settings fails.
+    pub fn apply_trigger_settings(
+        &mut self,
+        source: TriggerSource,
+        slope: TriggerSlope,
+        mode: TriggerMode,
+        level_v: f64,
+    ) -> Result<TriggerSetup, TekError> {
+        if !level_v.is_finite() {
+            return Err(TekError::Parse(format!("invalid trigger level: {level_v}")));
+        }
+
+        self.tmc.send_scpi("ACQUIRE:STATE STOP")?;
+        let source_name = source.scpi_name();
+        let slope_name = match slope {
+            TriggerSlope::Rising => "RISE",
+            TriggerSlope::Falling => "FALL",
+        };
+        let mode_name = match mode {
+            TriggerMode::Auto => "AUTO",
+            TriggerMode::Normal => "NORMAL",
+        };
+
+        let apply_result = (|| {
+            // Send each SCPI command as an independent absolute-path message.
+            // This avoids relying on semicolon path continuation behavior in the TBS1062.
+            self.tmc.send_scpi(&format!(":TRIGGER:MAIN:EDGE:SOURCE {source_name}"))?;
+            self.tmc.send_scpi(&format!(":TRIGGER:MAIN:EDGE:SLOPE {slope_name}"))?;
+            self.tmc.send_scpi(&format!(":TRIGGER:MAIN:MODE {mode_name}"))?;
+            self.tmc.send_scpi(&format!(":TRIGGER:MAIN:LEVEL {level_v:.6E}"))?;
+            let actual = parse_trigger_setup(&mut self.tmc)?;
+            if actual.source != source || actual.slope != slope || actual.mode != mode {
+                return Err(TekError::Protocol(format!(
+                    "trigger readback mismatch: requested {:?}/{:?}/{:?}, instrument reports {:?}/{:?}/{:?}",
+                    source, slope, mode, actual.source, actual.slope, actual.mode
+                )));
+            }
+            if let Some(setup) = self.setup_cache.as_mut() {
+                setup.trigger = actual;
+            }
+            Ok(actual)
+        })();
+
+        let restart_result = self.tmc.send_scpi("ACQUIRE:STATE RUN");
+        match (apply_result, restart_result) {
+            (Ok(actual), Ok(())) => Ok(actual),
+            (Err(error), Ok(())) => Err(error),
+            (Ok(_), Err(error)) => Err(error),
+            (Err(error), Err(restart_error)) => Err(TekError::Protocol(format!(
+                "trigger update failed: {error}; acquisition restart failed: {restart_error}"
+            ))),
+        }
+    }
+
+    /// Force the current trigger acquisition, equivalent to the front-panel FORCE button.
+    pub fn force_trigger(&mut self) -> Result<(), TekError> {
+        self.tmc.send_scpi("TRIGGER:FORCE")
     }
 
     /// Set the TBS1062 horizontal timebase in seconds per division.
@@ -379,21 +568,71 @@ impl TekScope {
             &self.tmc.query("HORIZONTAL:MAIN:SCALE?")?,
             "HORIZONTAL:MAIN:SCALE?",
         )?;
-        let (ch1_volts_per_div, ch1_position_div) =
+        let (ch1_probe_factor, ch1_volts_per_div, ch1_position_div) =
             parse_channel_settings(&self.tmc.query("CH1?")?)?;
-        let (ch2_volts_per_div, ch2_position_div) =
+        let (ch2_probe_factor, ch2_volts_per_div, ch2_position_div) =
             parse_channel_settings(&self.tmc.query("CH2?")?)?;
+        let trigger = parse_trigger_setup(&mut self.tmc)?;
         let setup = ScopeSetup {
             timebase_s_div,
+            ch1_probe_factor,
             ch1_volts_per_div,
             ch1_position_div,
+            ch2_probe_factor,
             ch2_volts_per_div,
             ch2_position_div,
+            trigger,
         };
         self.setup_cache = Some(setup);
         self.ch1_scale_cache = None;
         self.ch2_scale_cache = None;
         Ok(setup)
+    }
+
+    /// Poll the complete vertical front-panel setup for both channels.
+    /// This keeps each displayed Y axis synchronized with external scope changes.
+    pub fn read_front_panel_setup(&mut self) -> Result<ScopeSetup, TekError> {
+        let (ch1_probe_factor, ch1_volts_per_div, ch1_position_div) =
+            parse_channel_settings(&self.tmc.query("CH1?")?)?;
+        let (ch2_probe_factor, ch2_volts_per_div, ch2_position_div) =
+            parse_channel_settings(&self.tmc.query("CH2?")?)?;
+        let trigger = parse_trigger_setup(&mut self.tmc)?;
+
+        let setup = self.setup_cache.as_mut().ok_or_else(|| {
+            TekError::Protocol("setup cache is not initialized".into())
+        })?;
+
+        let ch1_scale_changed = (setup.ch1_volts_per_div - ch1_volts_per_div).abs() > 1.0e-6;
+        let ch2_scale_changed = (setup.ch2_volts_per_div - ch2_volts_per_div).abs() > 1.0e-6;
+        let ch1_position_changed = (setup.ch1_position_div - ch1_position_div).abs() > 1.0e-6;
+        let ch2_position_changed = (setup.ch2_position_div - ch2_position_div).abs() > 1.0e-6;
+
+        setup.ch1_probe_factor = ch1_probe_factor;
+        setup.ch1_volts_per_div = ch1_volts_per_div;
+        setup.ch1_position_div = ch1_position_div;
+        setup.ch2_probe_factor = ch2_probe_factor;
+        setup.ch2_volts_per_div = ch2_volts_per_div;
+        setup.ch2_position_div = ch2_position_div;
+        setup.trigger = trigger;
+
+        // VOLTS/DIV and POSITION can both change WFMPre values (especially
+        // YOFF). Invalidate the per-channel preamble whenever either changes,
+        // otherwise CURVE samples are converted with a stale vertical origin.
+        if ch1_scale_changed || ch1_position_changed {
+            self.ch1_scale_cache = None;
+        }
+        if ch2_scale_changed || ch2_position_changed {
+            self.ch2_scale_cache = None;
+        }
+
+        Ok(*setup)
+    }
+
+    /// Return the most recently confirmed setup without issuing USBTMC queries.
+    pub fn cached_setup(&self) -> Result<ScopeSetup, TekError> {
+        self.setup_cache.ok_or_else(|| {
+            TekError::Protocol("setup cache is not initialized".into())
+        })
     }
 
     /// Freeze one acquisition, read CH1 and CH2, then resume RUN.
@@ -409,13 +648,13 @@ impl TekScope {
             let (ch1, ch1_scale) = acquire_on_session(
                 &mut self.tmc, Channel::Ch1, setup.timebase_s_div,
                 setup.ch1_volts_per_div, setup.ch1_position_div,
-                self.ch1_scale_cache.clone(),
+                setup.ch1_probe_factor, self.ch1_scale_cache.clone(),
             )?;
             self.ch1_scale_cache = Some(ch1_scale);
             let (ch2, ch2_scale) = acquire_on_session(
                 &mut self.tmc, Channel::Ch2, setup.timebase_s_div,
                 setup.ch2_volts_per_div, setup.ch2_position_div,
-                self.ch2_scale_cache.clone(),
+                setup.ch2_probe_factor, self.ch2_scale_cache.clone(),
             )?;
             self.ch2_scale_cache = Some(ch2_scale);
             Ok(vec![ch1, ch2])
@@ -445,7 +684,9 @@ impl TekScope {
         };
         let (waveform, scale) = acquire_on_session(
             &mut self.tmc, channel, setup.timebase_s_div,
-            volts_per_div, position_div, cached_scale,
+            volts_per_div, position_div,
+            match channel { Channel::Ch1 => setup.ch1_probe_factor, Channel::Ch2 => setup.ch2_probe_factor },
+            cached_scale,
         )?;
         match channel {
             Channel::Ch1 => self.ch1_scale_cache = Some(scale),
@@ -455,12 +696,14 @@ impl TekScope {
     }
 }
 
-/// Compatibility helper: opens a short-lived session for one CH1+CH2 pair.
+/// Compatibility helper retained for callers that need a one-shot acquisition.
+#[allow(dead_code)]
 pub fn acquire_pair() -> Result<Vec<Waveform>, TekError> {
     TekScope::connect()?.acquire_pair()
 }
 
-/// Compatibility helper: opens a short-lived session for one channel.
+/// Compatibility helper retained for callers that need a one-shot acquisition.
+#[allow(dead_code)]
 pub fn acquire(channel: Channel) -> Result<Waveform, TekError> {
     TekScope::connect()?.acquire(channel)
 }
@@ -530,16 +773,28 @@ mod tests {
 
     #[test]
     fn parses_channel_scale_and_position_verbose() {
-        let (scale, position) = parse_channel_settings(b"CH1:SCALE 2.0E0;POSITION 1.5E0;COUPLING DC").unwrap();
+        let (probe, scale, position) = parse_channel_settings(b"PROBE 10;CURRENTPROBE 10;SCALE 2.0E0;POSITION 1.5E0;COUPLING DC").unwrap();
+        assert!((probe - 10.0).abs() < 1e-12);
         assert!((scale - 2.0).abs() < 1e-12);
         assert!((position - 1.5).abs() < 1e-12);
     }
 
     #[test]
+    fn parses_channel_settings_verbose_colon_syntax() {
+        let (probe, scale, position) = parse_channel_settings(
+            b"PROBE: 100;CURRENTPROBE: 100;SCALE: 5.0E-1;POSITION: -1.0E0;COUPLING: DC"
+        ).unwrap();
+        assert!((probe - 100.0).abs() < 1e-12);
+        assert!((scale - 0.5).abs() < 1e-12);
+        assert!((position + 1.0).abs() < 1e-12);
+    }
+
+    #[test]
     fn parses_channel_query_compact_response() {
-        let (scale, position) = parse_channel_settings(
+        let (probe, scale, position) = parse_channel_settings(
             b"1.0E1;1.0E1;5.0E0;2.0E0;DC;OFF;OFF;\"V\""
         ).unwrap();
+        assert!((probe - 10.0).abs() < 1e-12);
         assert!((scale - 5.0).abs() < 1e-12);
         assert!((position - 2.0).abs() < 1e-12);
     }
