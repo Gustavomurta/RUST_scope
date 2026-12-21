@@ -118,6 +118,8 @@ struct OscilloscopeApp {
     // Specifically enables/disables the time-measurement cursors.
     // This is separate from show_measurements, which controls footer readings.
     time_cursors_enabled: bool,
+    // True after the first acquired record establishes the initial A/B positions.
+    time_cursors_initialized: bool,
     // Time positions of vertical cursors A and B, in seconds within the record.
     cursor_a_s: f32,
     cursor_b_s: f32,
@@ -186,6 +188,7 @@ impl Default for OscilloscopeApp {
             trigger_update_deadline: None,
             trigger_level_line_until: Instant::now(),
             time_cursors_enabled: false,
+            time_cursors_initialized: false,
             cursor_a_s: 0.499,
             cursor_b_s: 0.501,
             amplitude_cursors_enabled: false,
@@ -398,6 +401,7 @@ impl eframe::App for OscilloscopeApp {
         let received = self.tek_rx.as_ref().map(|rx| rx.try_recv());
         match received {
             Some(Ok(Ok(waves))) => {
+                let previous_record_duration_s = self.record_duration_s;
                 let mut status_parts = Vec::new();
                 for wave in waves {
                     let sample_rate = (1.0 / wave.x_increment_s) as f32;
@@ -434,8 +438,20 @@ impl eframe::App for OscilloscopeApp {
                     ));
                 }
                 self.view_center_s = self.record_duration_s * 0.5;
-                self.cursor_a_s = self.record_duration_s * 0.25;
-                self.cursor_b_s = self.record_duration_s * 0.75;
+                if !self.time_cursors_initialized {
+                    // Place A/B at quarter and three-quarter record positions once.
+                    self.cursor_a_s = self.record_duration_s * 0.25;
+                    self.cursor_b_s = self.record_duration_s * 0.75;
+                    self.time_cursors_initialized = true;
+                } else if previous_record_duration_s > 0.0
+                    && self.record_duration_s > 0.0
+                    && (self.record_duration_s - previous_record_duration_s).abs() > f32::EPSILON
+                {
+                    // Preserve the user's relative cursor positions if record duration changes.
+                    let duration_ratio = self.record_duration_s / previous_record_duration_s;
+                    self.cursor_a_s *= duration_ratio;
+                    self.cursor_b_s *= duration_ratio;
+                }
                 self.acquisition_time = Local::now();
                 self.acquisition_status = format!("TBS1062: {}", status_parts.join(" | "));
             }
