@@ -1,6 +1,7 @@
-name: Windows Installer
+name: Windows Portable Release
 
 on:
+  workflow_dispatch:
   push:
     tags:
       - "v*"
@@ -9,8 +10,8 @@ permissions:
   contents: write
 
 jobs:
-  build-installer:
-    name: Build Windows installer
+  build-windows:
+    name: Build portable Windows executable
     runs-on: windows-latest
 
     steps:
@@ -23,22 +24,42 @@ jobs:
       - name: Build RUST_scope
         run: cargo build --release --locked
 
-      - name: Install Inno Setup
-        run: choco install innosetup --no-progress -y
-
-      - name: Create installer
+      - name: Prepare portable package
         shell: pwsh
         run: |
           $version = "${{ github.ref_name }}".TrimStart("v")
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" "installer\RUST_scope.iss"
-          if ($LASTEXITCODE -ne 0) {
-            throw "Inno Setup failed with exit code $LASTEXITCODE"
+          if (-not $version -or $version -eq "${{ github.ref_name }}") {
+            $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches.Groups[1].Value
           }
 
+          New-Item -ItemType Directory -Force -Path dist/package | Out-Null
+          Copy-Item "target/release/rust_scope.exe" "dist/rust_scope.exe"
+          Copy-Item "target/release/rust_scope.exe" "dist/package/rust_scope.exe"
+          Copy-Item "README.md" "dist/package/README.md"
+          Copy-Item "LICENSE" "dist/package/LICENSE"
+
+          $zipName = "RUST_scope_v${version}_Windows_x64.zip"
+          Compress-Archive -Path "dist/package/*" -DestinationPath "dist/$zipName" -Force
+          "VERSION=$version" >> $env:GITHUB_ENV
+          "ZIP_NAME=$zipName" >> $env:GITHUB_ENV
+
+      - name: Upload build files for manual testing
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: RUST_scope_Windows_x64_test
+          path: |
+            dist/rust_scope.exe
+            dist/${{ env.ZIP_NAME }}
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          name: RUST_scope ${{ github.ref_name }}
+          name: RUST_scope v${{ env.VERSION }}
           generate_release_notes: true
-          files: dist/RUST_scope_Setup.exe
+          files: |
+            dist/rust_scope.exe
+            dist/${{ env.ZIP_NAME }}
