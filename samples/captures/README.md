@@ -1,30 +1,32 @@
 # Sample Captures
 
-This directory contains example waveform captures created with RUST_scope.
-
-## Adding a capture
-
-1. Open the waveform in RUST_scope.
-2. Use **Save Capture** to save the capture file.
-3. Copy the saved file into this directory.
-4. Use a descriptive filename, for example:
-
-   `TBS1062_CH1_1kHz_2Vpp_Probe10X.csv`
-
-5. Add a short entry to the table below describing the signal and acquisition settings.
+This directory contains example waveform data captured from a Tektronix TBS1062 and saved in CSV format.
 
 ## Capture index
 
-| File | Source | Description | Probe |
-|---|---|---|---|
-| *No sample captures added yet.* | | | |
+| File | Instrument | Vertical scale CH1 / CH2 | Probe CH1 / CH2 | Timebase | Record length |
+|---|---|---:|---:|---:|---:|
+| [TBS1062_datalog_data_20261221_170921.csv](TBS1062_datalog_data_20261221_170921.csv) | Tektronix TBS1062 | 5 V/div / 5 V/div | 10X / 10X | 500 µs/div | 2,500 points |
+| [TBS1062_datalog_data_20261221_171027.csv](TBS1062_datalog_data_20261221_171027.csv) | Tektronix TBS1062 | 2 V/div / 2 V/div | 10X / 10X | 500 µs/div | 2,500 points |
 
-## Recommended information
+Both files contain analog waveform data for CH1 and CH2. The CSV metadata also records vertical position, horizontal delay, sample interval, and acquisition date/time.
 
-When documenting a capture, include the instrument or simulator source, active channel, signal type, vertical scale, timebase, probe attenuation (1X, 10X, or 100X), and any relevant trigger settings.
+## Loading a sample
+
+1. Download one of the CSV files above.
+2. Open RUST_scope.
+3. Use the application's capture loading function to open the downloaded file.
+4. Check that the channel traces and acquisition settings are restored as expected.
+
+These files are Tektronix datalog CSV exports. They are provided as sample waveform data; they should not be assumed to be the application's native **Save Capture** format.
+
+## Adding a capture
+
+1. Save or export a capture from the instrument or RUST_scope.
+2. Copy the file into this directory.
+3. Use a descriptive filename that identifies the instrument and relevant signal or setup.
+4. Add a row to the capture index with the source and acquisition settings.
+
+When documenting a capture, include the instrument or simulator source, active channels, signal description, vertical scales, timebase, probe attenuation (1X, 10X, or 100X), and relevant trigger settings.
 
 Only add captures that are suitable for public sharing. Check that files do not contain private or sensitive information.
-
-## Supported files
-
-Add the files produced by the application's **Save Capture** function. CSV waveform exports may also be included when useful for inspecting or exchanging sample data.
