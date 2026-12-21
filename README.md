@@ -2,7 +2,9 @@
 
 **A Windows oscilloscope application written in Rust.**
 
-RUST_scope is a graphical application for acquiring, displaying, measuring, saving, and reviewing waveform data. It currently supports the Tektronix TBS1062 through USBTMC/SCPI communication and includes an internal waveform simulator.\n\n**Designed to be adaptable:** RUST_scope can be adapted to other digital oscilloscopes that provide a USB interface using the USBTMC protocol and SCPI commands. Each instrument may require a specific hardware communication implementation and SCPI command mapping; compatibility with other models must be implemented and tested before they can be considered supported.
+RUST_scope is a graphical application for acquiring, displaying, measuring, saving, and reviewing waveform data. It currently supports the Tektronix TBS1062 through USBTMC/SCPI communication and includes an internal waveform simulator.
+
+**Designed to be adaptable:** RUST_scope can be adapted to other digital oscilloscopes that provide a USB interface using the USBTMC protocol and SCPI commands. Each instrument may require a specific hardware communication implementation and SCPI command mapping; compatibility with other models must be implemented and tested before they can be considered supported.
 
 ## Main features
 
