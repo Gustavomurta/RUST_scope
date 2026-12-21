@@ -405,6 +405,7 @@ impl eframe::App for OscilloscopeApp {
         let received = self.tek_rx.as_ref().map(|rx| rx.try_recv());
         match received {
             Some(Ok(Ok(waves))) => {
+                if !self.capture_loaded {
                 let previous_record_duration_s = self.record_duration_s;
                 let mut status_parts = Vec::new();
                 for wave in waves {
@@ -458,6 +459,7 @@ impl eframe::App for OscilloscopeApp {
                 }
                 self.acquisition_time = Local::now();
                 self.acquisition_status = format!("TBS1062: {}", status_parts.join(" | "));
+                }
             }
             Some(Ok(Err(error))) => {
                 self.acquisition_status = format!("Acquisition error: {error}");
@@ -556,6 +558,7 @@ impl eframe::App for OscilloscopeApp {
 
                     let tek_setup_pending = self.tek_mode && self.tek_setup_rx.is_some();
                     if ui.add_enabled(!tek_setup_pending, egui::Button::new("RUN")).clicked() {
+                        self.capture_loaded = false;
                         self.started_at = Instant::now();
                         if self.tek_mode {
                             self.start_tek_worker(true);
