@@ -27,15 +27,16 @@ RUST_scope is a graphical application for acquiring, displaying, measuring, savi
 | Source | Interface | Status |
 |---|---|---|
 | Tektronix TBS1062 | USBTMC / SCPI over USB | Supported |
-| Internal waveform simulator | Software | Supported |\n| Other USBTMC / SCPI oscilloscopes | USB | Adaptation possible; model-specific implementation and testing required |
+| Internal waveform simulator | Software | Supported |
+| Other USBTMC / SCPI oscilloscopes | USB | Adaptation possible; model-specific implementation and testing required |
 
 ## User interface
 
 ### Dark mode
-![RUST_scope Dark Mode](images/rust_scope_20261209_173535.jpg)
+![RUST_scope Dark Mode](images/Rust_scope_20261221_170241.jpg)
 
 ### Light mode
-![RUST_scope Light Mode](images/rust_scope_20261209_173540.jpg)
+![RUST_scope Light Mode](images/Rust_scope_20261221_170228.jpg)
 
 ## Requirements
 
