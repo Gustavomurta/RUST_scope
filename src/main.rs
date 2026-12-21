@@ -2107,7 +2107,7 @@ fn save_capture_csv(app: &OscilloscopeApp) -> Result<std::path::PathBuf, Box<dyn
     if app.ch1_samples.is_empty() && app.ch2_samples.is_empty() {
         return Err("There is no waveform capture to save".into());
     }
-    let default_name = format!("TBS1062_datalog_{}.csv", Local::now().format("%Y%m%d_%H%M%S"));
+    let default_name = format!("TBS1062_datalog_data_{}.csv", Local::now().format("%Y%m%d_%H%M%S"));
     let Some(path) = rfd::FileDialog::new().set_file_name(&default_name)
         .add_filter("CSV waveform", &["csv"]).save_file() else {
         return Err("Save cancelled".into());
