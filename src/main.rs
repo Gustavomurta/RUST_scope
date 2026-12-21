@@ -2101,7 +2101,10 @@ fn save_capture_csv(app: &OscilloscopeApp) -> Result<std::path::PathBuf, Box<dyn
     if app.ch1_samples.is_empty() && app.ch2_samples.is_empty() {
         return Err("There is no waveform capture to save".into());
     }
-    let default_name = format!("TBS1062_datalog_data_{}.csv", Local::now().format("%Y%m%d_%H%M%S"));
+    // Use one local timestamp for both the filename and CSV metadata.
+    // This keeps them identical even if the Save As dialog remains open.
+    let saved_at = Local::now();
+    let default_name = format!("TBS1062_datalog_data_{}.csv", saved_at.format("%Y%m%d_%H%M%S"));
     let Some(path) = rfd::FileDialog::new().set_file_name(&default_name)
         .add_filter("CSV waveform", &["csv"]).save_file() else {
         return Err("Save cancelled".into());
@@ -2115,8 +2118,8 @@ fn save_capture_csv(app: &OscilloscopeApp) -> Result<std::path::PathBuf, Box<dyn
     let mut metadata = vec![
         "TEKTRONIX".to_string(), "Model,TBS1062".to_string(),
         "Model of Origin,TBS1062".to_string(),
-        format!("Date Saved,{}", Local::now().format("%d/%m/%Y")),
-        format!("Time Saved,{}", Local::now().format("%H:%M:%S")),
+        format!("Date Saved,{}", saved_at.format("%d/%m/%Y")),
+        format!("Time Saved,{}", saved_at.format("%H:%M:%S")),
         "Data Start Row,34".to_string(), "Waveform Type,ANALOG".to_string(),
         "Point Format,Y".to_string(), "Horizontal Units,s".to_string(),
         format!("Horizontal Scale,{:.12E}", timebase),
