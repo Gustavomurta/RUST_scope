@@ -53,7 +53,28 @@ If the installation succeeded, the first two commands display version numbers. `
 
 If Windows says that a command is not recognized, close and reopen the terminal. If the problem remains, check that `%USERPROFILE%\\.cargo\\bin` is in the user's PATH.
 
-### Step 4 — Download and build RUST_scope
+### Step 4 — Configure an editor for Rust
+
+Visual Studio Community and Visual Studio Code are different applications:
+
+- **Visual Studio Community** provides the Microsoft C++ build tools and debugger components used by the Windows MSVC toolchain. It is not required as the source-code editor for this project.
+- **Visual Studio Code (VS Code)** is the recommended lightweight editor for working with the RUST_scope Rust source code.
+
+To configure VS Code:
+
+1. Download and install [Visual Studio Code](https://code.visualstudio.com/).
+2. Open VS Code.
+3. Open the Extensions view with `Ctrl+Shift+X`.
+4. Search for **rust-analyzer** and install the extension published by the Rust project.
+5. Use **File → Open Folder** to open the local `RUST_scope` project folder.
+6. Open the integrated terminal with **Terminal → New Terminal**. The terminal should open in the project folder.
+7. Run `cargo check` to check the project, or `cargo build --release` to compile it.
+
+The rust-analyzer extension provides Rust code analysis, diagnostics, code completion, navigation, and editor integration. Cargo remains responsible for building the application.
+
+If you prefer another editor, you can still build RUST_scope from PowerShell using Cargo. VS Code is recommended here because of its rust-analyzer integration.
+
+### Step 5 — Download and build RUST_scope
 
 After Rust is installed, follow the project download and build instructions in the next sections of this guide. You do not need to install Rust again for future builds; use `rustup update` occasionally to update the toolchain.
 
