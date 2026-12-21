@@ -67,6 +67,7 @@ enum TriggerMode {
 enum TekControlCommand {
     Timebase(f64),
     ChannelScale(acquisition::tek_scope::Channel, f64),
+    ChannelProbe(acquisition::tek_scope::Channel, f64),
     ChannelPosition(acquisition::tek_scope::Channel, f64),
     TriggerSettings {
         source: acquisition::tek_scope::TriggerSource,
@@ -283,6 +284,13 @@ impl OscilloscopeApp {
                                 .and_then(|()| scope.read_front_panel_setup()
                                     .map(|setup| { let _ = setup_tx.send(Ok(setup)); })
                                     .map_err(|error| format!("{:?} VOLTS/DIV readback failed: {error}", channel)))
+                        },
+                        TekControlCommand::ChannelProbe(channel, value) => {
+                            scope.set_channel_probe_factor(channel, value)
+                                .map_err(|error| format!("{:?} PROBE attenuation command failed: {error}", channel))
+                                .and_then(|()| scope.read_front_panel_setup()
+                                    .map(|setup| { let _ = setup_tx.send(Ok(setup)); })
+                                    .map_err(|error| format!("{:?} PROBE attenuation readback failed: {error}", channel)))
                         },
                         TekControlCommand::ChannelPosition(channel, value) => {
                             scope.set_channel_position(channel, value)
@@ -647,6 +655,30 @@ impl eframe::App for OscilloscopeApp {
                     ui.checkbox(&mut self.ch1_enabled, "");
                     ui.colored_label(CH1_COLOR, "CH1");
                 });
+                let probe_options = [1.0_f32, 10.0, 100.0];
+                let mut ch1_probe_index = probe_options.iter().position(|value| (*value - self.ch1_probe_factor).abs() < 0.01).unwrap_or(0);
+                egui::ComboBox::from_id_salt("ch1_probe_attenuation")
+                    .selected_text(format!("{:.0}X", self.ch1_probe_factor))
+                    .show_ui(ui, |ui| {
+                        for (index, value) in probe_options.iter().enumerate() {
+                            ui.selectable_value(&mut ch1_probe_index, index, format!("{value:.0}X"));
+                        }
+                    });
+                let selected_ch1_probe = probe_options[ch1_probe_index];
+                if (selected_ch1_probe - self.ch1_probe_factor).abs() > 0.01 {
+                    self.ch1_probe_factor = selected_ch1_probe;
+                    if self.tek_mode {
+                        if let Some(control) = &self.tek_control_tx {
+                            if control.send(TekControlCommand::ChannelProbe(acquisition::tek_scope::Channel::Ch1, selected_ch1_probe as f64)).is_ok() {
+                                self.acquisition_status = "Sending CH1 probe attenuation to TBS1062; waiting for readback...".into();
+                            } else {
+                                self.acquisition_status = "CH1 PROBE command queue is unavailable.".into();
+                            }
+                        } else {
+                            self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into();
+                        }
+                    }
+                }
                 if self.tek_mode {
                     let mut scale_index = VERTICAL_SCALE_OPTIONS.iter().enumerate()
                         .min_by(|(_, a), (_, b)| (*a - self.ch1_volts_div).abs().total_cmp(&(*b - self.ch1_volts_div).abs()))
@@ -692,6 +724,29 @@ impl eframe::App for OscilloscopeApp {
                     ui.checkbox(&mut self.ch2_enabled, "");
                     ui.colored_label(CH2_COLOR, "CH2");
                 });
+                let mut ch2_probe_index = probe_options.iter().position(|value| (*value - self.ch2_probe_factor).abs() < 0.01).unwrap_or(0);
+                egui::ComboBox::from_id_salt("ch2_probe_attenuation")
+                    .selected_text(format!("{:.0}X", self.ch2_probe_factor))
+                    .show_ui(ui, |ui| {
+                        for (index, value) in probe_options.iter().enumerate() {
+                            ui.selectable_value(&mut ch2_probe_index, index, format!("{value:.0}X"));
+                        }
+                    });
+                let selected_ch2_probe = probe_options[ch2_probe_index];
+                if (selected_ch2_probe - self.ch2_probe_factor).abs() > 0.01 {
+                    self.ch2_probe_factor = selected_ch2_probe;
+                    if self.tek_mode {
+                        if let Some(control) = &self.tek_control_tx {
+                            if control.send(TekControlCommand::ChannelProbe(acquisition::tek_scope::Channel::Ch2, selected_ch2_probe as f64)).is_ok() {
+                                self.acquisition_status = "Sending CH2 probe attenuation to TBS1062; waiting for readback...".into();
+                            } else {
+                                self.acquisition_status = "CH2 PROBE command queue is unavailable.".into();
+                            }
+                        } else {
+                            self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into();
+                        }
+                    }
+                }
                 if self.tek_mode {
                     let mut scale_index = VERTICAL_SCALE_OPTIONS.iter().enumerate()
                         .min_by(|(_, a), (_, b)| (*a - self.ch2_volts_div).abs().total_cmp(&(*b - self.ch2_volts_div).abs()))
