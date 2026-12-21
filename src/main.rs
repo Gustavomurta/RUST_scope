@@ -358,33 +358,38 @@ impl eframe::App for OscilloscopeApp {
         let setup_received = self.tek_setup_rx.as_ref().map(|rx| rx.try_recv());
         match setup_received {
             Some(Ok(Ok(setup))) => {
-                let probe_changed = (self.ch1_probe_factor - setup.ch1_probe_factor as f32).abs() > 0.001
-                    || (self.ch2_probe_factor - setup.ch2_probe_factor as f32).abs() > 0.001;
-                self.timebase_ms_div = (setup.timebase_s_div * 1000.0) as f32;
-                self.ch1_probe_factor = setup.ch1_probe_factor as f32;
-                self.ch1_volts_div = setup.ch1_volts_per_div as f32;
-                self.ch1_offset_v = (setup.ch1_position_div * setup.ch1_volts_per_div) as f32;
-                self.ch2_probe_factor = setup.ch2_probe_factor as f32;
-                self.ch2_volts_div = setup.ch2_volts_per_div as f32;
-                self.ch2_offset_v = (setup.ch2_position_div * setup.ch2_volts_per_div) as f32;
-                self.trigger_source = match setup.trigger.source {
-                    acquisition::tek_scope::TriggerSource::Ch1 => TriggerSource::Ch1,
-                    acquisition::tek_scope::TriggerSource::Ch2 => TriggerSource::Ch2,
-                };
-                self.trigger_slope = match setup.trigger.slope {
-                    acquisition::tek_scope::TriggerSlope::Rising => TriggerSlope::Rising,
-                    acquisition::tek_scope::TriggerSlope::Falling => TriggerSlope::Falling,
-                };
-                self.trigger_mode = match setup.trigger.mode {
-                    acquisition::tek_scope::TriggerMode::Auto => TriggerMode::Auto,
-                    acquisition::tek_scope::TriggerMode::Normal => TriggerMode::Normal,
-                };
-                self.trigger_level_v = setup.trigger.level_v as f32;
-                if probe_changed {
-                    self.acquisition_status = format!(
-                        "Probe attenuation updated: CH1 {:.0}X | CH2 {:.0}X",
-                        setup.ch1_probe_factor, setup.ch2_probe_factor,
-                    );
+                // A loaded CSV owns the displayed setup. Ignore any delayed
+                // front-panel response so it cannot overwrite the file values.
+                if !self.capture_loaded {
+     = (self.ch1_probe_factor - setup.ch1_probe_factor as f32).abs() > 0.001
+                        || (self.ch2_probe_factor - setup.ch2_probe_factor as f32).abs() > 0.001;
+                    self.timebase_ms_div = (setup.timebase_s_div * 1000.0) as f32;
+                    self.ch1_probe_factor = setup.ch1_probe_factor as f32;
+                    self.ch1_volts_div = setup.ch1_volts_per_div as f32;
+                    self.ch1_offset_v = (setup.ch1_position_div * setup.ch1_volts_per_div) as f32;
+                    self.ch2_probe_factor = setup.ch2_probe_factor as f32;
+                    self.ch2_volts_div = setup.ch2_volts_per_div as f32;
+                    self.ch2_offset_v = (setup.ch2_position_div * setup.ch2_volts_per_div) as f32;
+                    self.trigger_source = match setup.trigger.source {
+                        acquisition::tek_scope::TriggerSource::Ch1 => TriggerSource::Ch1,
+                        acquisition::tek_scope::TriggerSource::Ch2 => TriggerSource::Ch2,
+                    };
+                    self.trigger_slope = match setup.trigger.slope {
+                        acquisition::tek_scope::TriggerSlope::Rising => TriggerSlope::Rising,
+                        acquisition::tek_scope::TriggerSlope::Falling => TriggerSlope::Falling,
+                    };
+                    self.trigger_mode = match setup.trigger.mode {
+                        acquisition::tek_scope::TriggerMode::Auto => TriggerMode::Auto,
+                        acquisition::tek_scope::TriggerMode::Normal => TriggerMode::Normal,
+                    };
+                    self.trigger_level_v = setup.trigger.level_v as f32;
+                    if probe_changed {
+                        self.acquisition_status = format!(
+                            "Probe attenuation updated: CH1 {:.0}X | CH2 {:.0}X",
+                            setup.ch1_probe_factor, setup.ch2_probe_factor,
+                        );
+                    }
+                }
                 }
             }
             Some(Ok(Err(error))) => {
