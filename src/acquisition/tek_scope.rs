@@ -390,6 +390,32 @@ impl TekScope {
         Ok(Self { tmc, setup_cache: None, ch1_scale_cache: None, ch2_scale_cache: None })
     }
 
+    /// Set a channel's probe attenuation and verify the instrument readback.
+    pub fn set_channel_probe_factor(&mut self, channel: Channel, probe_factor: f64) -> Result<(), TekError> {
+        if ![1.0, 10.0, 100.0].contains(&probe_factor) {
+            return Err(TekError::Parse(format!("unsupported probe attenuation: {probe_factor}X")));
+        }
+        let name = channel.scpi_name();
+        self.tmc.send_scpi(&format!("{name}:PROBE {probe_factor:.0}"))?;
+        let actual = parse_scpi_number(&self.tmc.query(&format!("{name}:PROBE?"))?, &format!("{name}:PROBE?"))?;
+        if (actual - probe_factor).abs() > 0.001 {
+            return Err(TekError::Protocol(format!(
+                "{name}:PROBE was not applied: requested {probe_factor:.0}X, instrument reports {actual:.0}X"
+            )));
+        }
+        if let Some(setup) = self.setup_cache.as_mut() {
+            match channel {
+                Channel::Ch1 => setup.ch1_probe_factor = actual,
+                Channel::Ch2 => setup.ch2_probe_factor = actual,
+            }
+        }
+        match channel {
+            Channel::Ch1 => self.ch1_scale_cache = None,
+            Channel::Ch2 => self.ch2_scale_cache = None,
+        }
+        Ok(())
+    }
+
     /// Set a channel's vertical scale and verify it by reading the instrument back.
     pub fn set_channel_scale(&mut self, channel: Channel, volts_per_division: f64) -> Result<(), TekError> {
         if !volts_per_division.is_finite() || volts_per_division <= 0.0 {
