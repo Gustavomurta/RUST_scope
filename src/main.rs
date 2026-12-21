@@ -985,7 +985,7 @@ impl eframe::App for OscilloscopeApp {
                 ui.horizontal(|ui| {
                     if ui.button("SAVE CAPTURE").clicked() {
                         match save_capture_csv(self) {
-                            Ok(path) => self.capture_file_status = format!("Capture saved: {}", path.display()),
+                            Ok(path) => self.capture_file_status = format!("Saved: {}", path.file_name().and_then(|name| name.to_str()).unwrap_or("capture.csv")),
                             Err(error) => self.capture_file_status = format!("Save error: {error}"),
                         }
                     }
@@ -1010,7 +1010,7 @@ impl eframe::App for OscilloscopeApp {
                                 self.run_state = RunState::Stopped;
                                 self.capture_loaded = true;
                                 self.acquisition_time = Local::now();
-                                self.capture_file_status = format!("Capture loaded: {} points", capture.point_count);
+                                self.capture_file_status = format!("Loaded: {}", capture.file_name);
                                 self.acquisition_status = "Loaded CSV capture - acquisition held".into();
                                 if let Some(flag) = &self.tek_continue { flag.store(false, Ordering::Relaxed); }
                             }
@@ -2093,6 +2093,7 @@ fn draw_axis_labels(
 
 
 struct LoadedCapture {
+    file_name: String,
     ch1: Vec<f32>, ch2: Vec<f32>,
     ch1_rate_hz: f32, ch2_rate_hz: f32,
     duration_s: f32, timebase_s_div: f32,
@@ -2153,7 +2154,8 @@ fn load_capture_csv() -> Result<Option<LoadedCapture>, Box<dyn std::error::Error
     let Some(path) = rfd::FileDialog::new().add_filter("CSV waveform", &["csv"]).pick_file() else {
         return Ok(None);
     };
-    let content = std::fs::read_to_string(path)?;
+    let file_name = path.file_name().and_then(|name| name.to_str()).unwrap_or("capture.csv").to_owned();
+    let content = std::fs::read_to_string(&path)?;
     let mut ch1_col = None;
     let mut ch2_col = None;
     let mut ch1 = Vec::new();
@@ -2237,6 +2239,7 @@ fn load_capture_csv() -> Result<Option<LoadedCapture>, Box<dyn std::error::Error
     let rate = (1.0 / dt) as f32;
     let count = ch1.len().max(ch2.len());
     Ok(Some(LoadedCapture {
+        file_name,
         ch1, ch2, ch1_rate_hz: rate, ch2_rate_hz: rate,
         duration_s: count as f32 / rate, timebase_s_div: timebase,
         ch1_volts_div: vdiv1, ch2_volts_div: vdiv2,
