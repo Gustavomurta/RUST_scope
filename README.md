@@ -30,10 +30,12 @@ RUST_scope is a graphical application for acquiring, displaying, measuring, savi
 ## User interface
 
 ### Dark mode
-![RUST_scope Dark Mode](images/rust_scope_20261209_173535.jpg)
+
+<img src="images/Rust_scope_20261221_170228.jpg" alt="RUST_scope — Dark Mode" width="1000">
 
 ### Light mode
-![RUST_scope Light Mode](images/rust_scope_20261209_173540.jpg)
+
+<img src="images/Rust_scope_20261221_170241.jpg" alt="RUST_scope — Light Mode" width="1000">
 
 ## Requirements
 
