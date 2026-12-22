@@ -67,7 +67,15 @@ enum TriggerMode {
 enum TekControlCommand {
     Timebase(f64),
     ChannelScale(acquisition::tek_scope::Channel, f64),
+    ChannelProbe(acquisition::tek_scope::Channel, f64),
     ChannelPosition(acquisition::tek_scope::Channel, f64),
+    TriggerSettings {
+        source: acquisition::tek_scope::TriggerSource,
+        slope: acquisition::tek_scope::TriggerSlope,
+        mode: acquisition::tek_scope::TriggerMode,
+        level_v: f64,
+    },
+    ForceTrigger,
 }
 
 struct OscilloscopeApp {
@@ -76,6 +84,9 @@ struct OscilloscopeApp {
     ch2_enabled: bool,
     ch1_volts_div: f32,
     ch2_volts_div: f32,
+    // Probe attenuation factors reported by the TBS1062 (e.g. 1, 10, 100).
+    ch1_probe_factor: f32,
+    ch2_probe_factor: f32,
     // Independent vertical offset for each channel, in volts.
     ch1_offset_v: f32,
     ch2_offset_v: f32,
@@ -90,7 +101,9 @@ struct OscilloscopeApp {
     acquisition_time: DateTime<Local>,
     screenshot_status: String,
     screenshot_status_until: Option<std::time::Instant>,
-    screenshot_directory: String,
+    screenshot_path_pending: Option<std::path::PathBuf>,
+    capture_file_status: String,
+    capture_loaded: bool,
     ch1_samples: Vec<f32>,
     ch2_samples: Vec<f32>,
     // Center of the displayed time window, in seconds within the record.
@@ -101,12 +114,15 @@ struct OscilloscopeApp {
     trigger_slope: TriggerSlope,
     trigger_mode: TriggerMode,
     trigger_level_v: f32,
+    trigger_update_deadline: Option<Instant>,
     // Keep the trigger line visible while adjusting it and briefly
     // after releasing the control.
     trigger_level_line_until: Instant,
     // Specifically enables/disables the time-measurement cursors.
     // This is separate from show_measurements, which controls footer readings.
     time_cursors_enabled: bool,
+    // True after the first acquired record establishes the initial A/B positions.
+    time_cursors_initialized: bool,
     // Time positions of vertical cursors A and B, in seconds within the record.
     cursor_a_s: f32,
     cursor_b_s: f32,
@@ -141,6 +157,8 @@ impl Default for OscilloscopeApp {
             ch2_enabled: true,
             ch1_volts_div: 2.0,
             ch2_volts_div: 2.0,
+            ch1_probe_factor: 1.0,
+            ch2_probe_factor: 1.0,
             ch1_offset_v: 0.0,
             ch2_offset_v: 0.0,
             drag_channel: None,
@@ -155,13 +173,9 @@ impl Default for OscilloscopeApp {
             acquisition_time: Local::now(),
             screenshot_status: String::new(),
             screenshot_status_until: None,
-            screenshot_directory: std::env::current_exe()
-                .ok()
-                .and_then(|path| path.parent().map(|parent| parent.to_path_buf()))
-                .or_else(|| std::env::current_dir().ok())
-                .unwrap_or_else(|| std::path::PathBuf::from("."))
-                .display()
-                .to_string(),
+            screenshot_path_pending: None,
+            capture_file_status: String::new(),
+            capture_loaded: false,
             ch1_samples: Vec::new(),
             ch2_samples: Vec::new(),
             view_center_s: CAPTURE_DURATION_S * 0.5,
@@ -170,8 +184,10 @@ impl Default for OscilloscopeApp {
             trigger_slope: TriggerSlope::Rising,
             trigger_mode: TriggerMode::Auto,
             trigger_level_v: 0.0,
+            trigger_update_deadline: None,
             trigger_level_line_until: Instant::now(),
             time_cursors_enabled: false,
+            time_cursors_initialized: false,
             cursor_a_s: 0.499,
             cursor_b_s: 0.501,
             amplitude_cursors_enabled: false,
@@ -198,28 +214,30 @@ impl Default for OscilloscopeApp {
     }
 }
 
-impl OscilloscopeApp {
-    /// Query the TBS front-panel setup asynchronously when physical mode is enabled.
-    fn start_tek_setup_refresh(&mut self) {
-        if self.tek_acquiring {
-            self.acquisition_status = "Setup refresh deferred: acquisition is active".into();
-            return;
+fn connect_tbs_with_setup() -> Result<(acquisition::tek_scope::TekScope, acquisition::tek_scope::ScopeSetup), String> {
+    let mut scope = acquisition::tek_scope::TekScope::connect()
+        .map_err(|error| error.to_string())?;
+    match scope.read_setup() {
+        Ok(setup) => Ok((scope, setup)),
+        Err(first_error) => {
+            // Release the claimed USB interface before opening a fresh session.
+            drop(scope);
+            thread::sleep(Duration::from_millis(300));
+            let mut retry_scope = acquisition::tek_scope::TekScope::connect()
+                .map_err(|reconnect_error| format!(
+                    "Initial TBS1062 setup failed ({first_error}); USB reconnect failed ({reconnect_error})"
+                ))?;
+            match retry_scope.read_setup() {
+                Ok(setup) => Ok((retry_scope, setup)),
+                Err(retry_error) => Err(format!(
+                    "Initial TBS1062 setup failed ({first_error}); retry also failed ({retry_error})"
+                )),
+            }
         }
-        if self.tek_setup_rx.is_some() {
-            self.acquisition_status = "Tektronix setup refresh is already in progress".into();
-            return;
-        }
-        let (tx, rx) = mpsc::sync_channel(1);
-        thread::spawn(move || {
-            let result = acquisition::tek_scope::TekScope::connect()
-                .and_then(|mut scope| scope.read_setup())
-                .map_err(|error| error.to_string());
-            let _ = tx.send(result);
-        });
-        self.tek_setup_rx = Some(rx);
-        self.acquisition_status = "Reading current setup from Tektronix TBS1062...".into();
     }
+}
 
+impl OscilloscopeApp {
     /// Starts TBS acquisition on a dedicated thread. In dual-channel mode, each cycle
     /// reads CH1 and CH2 sequentially and publishes the complete pair to the UI.
     fn start_tek_worker(&mut self, continuous: bool) {
@@ -234,29 +252,62 @@ impl OscilloscopeApp {
         // A one-record buffer prevents acquisition from building an unbounded
         // backlog when the UI redraw rate is slower than the instrument.
         let (tx, rx) = mpsc::sync_channel(1);
+        let (setup_tx, setup_rx) = mpsc::channel();
         let (control_tx, control_rx) = mpsc::channel::<TekControlCommand>();
         let keep_running = Arc::new(AtomicBool::new(true));
         let worker_flag = Arc::clone(&keep_running);
         let selected_channel = self.tek_channel;
         let both_channels = self.tek_both_channels;
         thread::spawn(move || {
-            // Keep one WinUSB/USBTMC session open for the entire RUN/SINGLE task.
-            // This avoids device enumeration, open and interface-claim overhead
-            // on every waveform.
-            let mut scope = match acquisition::tek_scope::TekScope::connect() {
-                Ok(scope) => scope,
-                Err(error) => { let _ = tx.send(Err(error.to_string())); return; }
+            // Open one persistent WinUSB/USBTMC session for setup and acquisition.
+            // This avoids opening the instrument once for setup and a second time
+            // for the first waveform.
+            let (mut scope, setup) = match connect_tbs_with_setup() {
+                Ok(result) => result,
+                Err(message) => {
+                    let _ = setup_tx.send(Err(message.clone()));
+                    let _ = tx.send(Err(message));
+                    return;
+                }
             };
+            let _ = setup_tx.send(Ok(setup));
+            let mut last_probe_poll = Instant::now();
             loop {
                 if !worker_flag.load(Ordering::Relaxed) { break; }
                 while let Ok(command) = control_rx.try_recv() {
                     let result = match command {
                         TekControlCommand::Timebase(value) => scope.set_timebase(value)
                             .map_err(|error| format!("TIMEBASE command failed: {error}")),
-                        TekControlCommand::ChannelScale(channel, value) => scope.set_channel_scale(channel, value)
-                            .map_err(|error| format!("{:?} VOLTS/DIV command failed: {error}", channel)),
-                        TekControlCommand::ChannelPosition(channel, value) => scope.set_channel_position(channel, value)
-                            .map_err(|error| format!("{:?} POSITION command failed: {error}", channel)),
+                        TekControlCommand::ChannelScale(channel, value) => {
+                            scope.set_channel_scale(channel, value)
+                                .map_err(|error| format!("{:?} VOLTS/DIV command failed: {error}", channel))
+                                .and_then(|()| scope.read_front_panel_setup()
+                                    .map(|setup| { let _ = setup_tx.send(Ok(setup)); })
+                                    .map_err(|error| format!("{:?} VOLTS/DIV readback failed: {error}", channel)))
+                        },
+                        TekControlCommand::ChannelProbe(channel, value) => {
+                            scope.set_channel_probe_factor(channel, value)
+                                .map_err(|error| format!("{:?} PROBE attenuation command failed: {error}", channel))
+                                .and_then(|()| scope.read_front_panel_setup()
+                                    .map(|setup| { let _ = setup_tx.send(Ok(setup)); })
+                                    .map_err(|error| format!("{:?} PROBE attenuation readback failed: {error}", channel)))
+                        },
+                        TekControlCommand::ChannelPosition(channel, value) => {
+                            scope.set_channel_position(channel, value)
+                                .map_err(|error| format!("{:?} POSITION command failed: {error}", channel))
+                                .and_then(|()| scope.read_front_panel_setup()
+                                    .map(|setup| { let _ = setup_tx.send(Ok(setup)); })
+                                    .map_err(|error| format!("{:?} POSITION readback failed: {error}", channel)))
+                        },
+                        TekControlCommand::TriggerSettings { source, slope, mode, level_v } => {
+                            scope.apply_trigger_settings(source, slope, mode, level_v)
+                                .map_err(|error| format!("TRIGGER SETTINGS command failed: {error}"))
+                                .and_then(|_| scope.cached_setup()
+                                    .map(|setup| { let _ = setup_tx.send(Ok(setup)); })
+                                    .map_err(|error| format!("TRIGGER SETTINGS cached setup failed: {error}")))
+                        },
+                        TekControlCommand::ForceTrigger => scope.force_trigger()
+                            .map_err(|error| format!("FORCE TRIGGER command failed: {error}")),
                     };
                     if let Err(message) = result {
                         let _ = tx.send(Err(message));
@@ -273,12 +324,20 @@ impl OscilloscopeApp {
                     Err(error) => { let _ = tx.send(Err(error.to_string())); break; }
                 };
                 if records.is_empty() { break; }
+                // Poll probe attenuation on the same USBTMC session without invalidating WFMPre caches.
+                if last_probe_poll.elapsed() >= Duration::from_secs(1) {
+                    if let Ok(setup) = scope.read_front_panel_setup() {
+                        let _ = setup_tx.send(Ok(setup));
+                    }
+                    last_probe_poll = Instant::now();
+                }
                 // Bounded channel supplies backpressure instead of accumulating
                 // stale waveforms in memory. No artificial 200 ms delay is added.
                 if tx.send(Ok(records)).is_err() || !continuous { break; }
             }
         });
         self.tek_rx = Some(rx);
+        self.tek_setup_rx = Some(setup_rx);
         self.tek_continue = Some(keep_running);
         self.tek_control_tx = Some(control_tx);
         self.tek_acquiring = true;
@@ -299,29 +358,42 @@ impl eframe::App for OscilloscopeApp {
         let setup_received = self.tek_setup_rx.as_ref().map(|rx| rx.try_recv());
         match setup_received {
             Some(Ok(Ok(setup))) => {
-                self.timebase_ms_div = (setup.timebase_s_div * 1000.0) as f32;
-                self.ch1_volts_div = setup.ch1_volts_per_div as f32;
-                self.ch1_offset_v = (setup.ch1_position_div * setup.ch1_volts_per_div) as f32;
-                self.ch2_volts_div = setup.ch2_volts_per_div as f32;
-                self.ch2_offset_v = (setup.ch2_position_div * setup.ch2_volts_per_div) as f32;
-                self.acquisition_status = format!(
-                    "TBS1062 setup updated: TIMEBASE {:.6} s/div | CH1 {:.4} V/div POS {:+.3} div | CH2 {:.4} V/div POS {:+.3} div",
-                    setup.timebase_s_div, setup.ch1_volts_per_div, setup.ch1_position_div,
-                    setup.ch2_volts_per_div, setup.ch2_position_div,
-                );
-                self.tek_setup_rx = None;
-                if self.tek_autostart_pending {
-                    self.tek_autostart_pending = false;
-                    self.start_tek_worker(true);
+                // A loaded CSV owns the displayed setup. Ignore any delayed
+                // front-panel response so it cannot overwrite the file values.
+                if !self.capture_loaded {
+                    let probe_changed = (self.ch1_probe_factor - setup.ch1_probe_factor as f32).abs() > 0.001
+                        || (self.ch2_probe_factor - setup.ch2_probe_factor as f32).abs() > 0.001;
+                    self.timebase_ms_div = (setup.timebase_s_div * 1000.0) as f32;
+                    self.ch1_probe_factor = setup.ch1_probe_factor as f32;
+                    self.ch1_volts_div = setup.ch1_volts_per_div as f32;
+                    self.ch1_offset_v = (setup.ch1_position_div * setup.ch1_volts_per_div) as f32;
+                    self.ch2_probe_factor = setup.ch2_probe_factor as f32;
+                    self.ch2_volts_div = setup.ch2_volts_per_div as f32;
+                    self.ch2_offset_v = (setup.ch2_position_div * setup.ch2_volts_per_div) as f32;
+                    self.trigger_source = match setup.trigger.source {
+                        acquisition::tek_scope::TriggerSource::Ch1 => TriggerSource::Ch1,
+                        acquisition::tek_scope::TriggerSource::Ch2 => TriggerSource::Ch2,
+                    };
+                    self.trigger_slope = match setup.trigger.slope {
+                        acquisition::tek_scope::TriggerSlope::Rising => TriggerSlope::Rising,
+                        acquisition::tek_scope::TriggerSlope::Falling => TriggerSlope::Falling,
+                    };
+                    self.trigger_mode = match setup.trigger.mode {
+                        acquisition::tek_scope::TriggerMode::Auto => TriggerMode::Auto,
+                        acquisition::tek_scope::TriggerMode::Normal => TriggerMode::Normal,
+                    };
+                    self.trigger_level_v = setup.trigger.level_v as f32;
+                    if probe_changed {
+                        self.acquisition_status = format!(
+                            "Probe attenuation updated: CH1 {:.0}X | CH2 {:.0}X",
+                            setup.ch1_probe_factor, setup.ch2_probe_factor,
+                        );
+                    }
                 }
             }
             Some(Ok(Err(error))) => {
                 self.acquisition_status = format!("Tektronix setup query failed: {error}");
                 self.tek_setup_rx = None;
-                if self.tek_autostart_pending {
-                    self.tek_autostart_pending = false;
-                    self.start_tek_worker(true);
-                }
             }
             Some(Err(TryRecvError::Disconnected)) => {
                 self.acquisition_status = "Tektronix setup query worker disconnected".into();
@@ -339,6 +411,8 @@ impl eframe::App for OscilloscopeApp {
         let received = self.tek_rx.as_ref().map(|rx| rx.try_recv());
         match received {
             Some(Ok(Ok(waves))) => {
+                if !self.capture_loaded {
+                let previous_record_duration_s = self.record_duration_s;
                 let mut status_parts = Vec::new();
                 for wave in waves {
                     let sample_rate = (1.0 / wave.x_increment_s) as f32;
@@ -356,19 +430,15 @@ impl eframe::App for OscilloscopeApp {
                     }
                     match channel {
                         acquisition::tek_scope::Channel::Ch1 => {
+                            self.ch1_probe_factor = wave.probe_factor as f32;
                             self.ch1_samples = wave.samples_v;
                             self.ch1_sample_rate_hz = sample_rate;
-                            self.ch1_volts_div = wave.volts_per_div as f32;
-                            // POSITION is expressed in divisions above/below the center.
-                            // The renderer receives the equivalent offset in volts.
-                            self.ch1_offset_v = (wave.position_div * wave.volts_per_div) as f32;
                             self.ch1_enabled = true;
                         }
                         acquisition::tek_scope::Channel::Ch2 => {
+                            self.ch2_probe_factor = wave.probe_factor as f32;
                             self.ch2_samples = wave.samples_v;
                             self.ch2_sample_rate_hz = sample_rate;
-                            self.ch2_volts_div = wave.volts_per_div as f32;
-                            self.ch2_offset_v = (wave.position_div * wave.volts_per_div) as f32;
                             self.ch2_enabled = true;
                         }
                     }
@@ -379,10 +449,23 @@ impl eframe::App for OscilloscopeApp {
                     ));
                 }
                 self.view_center_s = self.record_duration_s * 0.5;
-                self.cursor_a_s = self.record_duration_s * 0.25;
-                self.cursor_b_s = self.record_duration_s * 0.75;
+                if !self.time_cursors_initialized {
+                    // Place A/B at quarter and three-quarter record positions once.
+                    self.cursor_a_s = self.record_duration_s * 0.25;
+                    self.cursor_b_s = self.record_duration_s * 0.75;
+                    self.time_cursors_initialized = true;
+                } else if previous_record_duration_s > 0.0
+                    && self.record_duration_s > 0.0
+                    && (self.record_duration_s - previous_record_duration_s).abs() > f32::EPSILON
+                {
+                    // Preserve the user's relative cursor positions if record duration changes.
+                    let duration_ratio = self.record_duration_s / previous_record_duration_s;
+                    self.cursor_a_s *= duration_ratio;
+                    self.cursor_b_s *= duration_ratio;
+                }
                 self.acquisition_time = Local::now();
                 self.acquisition_status = format!("TBS1062: {}", status_parts.join(" | "));
+                }
             }
             Some(Ok(Err(error))) => {
                 self.acquisition_status = format!("Acquisition error: {error}");
@@ -396,7 +479,8 @@ impl eframe::App for OscilloscopeApp {
                 self.tek_control_tx = None;
                 self.tek_acquiring = false;
                 if self.tek_mode && self.tek_autostart_pending {
-                    self.start_tek_setup_refresh();
+                    self.tek_autostart_pending = false;
+                    self.start_tek_worker(true);
                 } else if self.run_state == RunState::Running && self.tek_mode {
                     self.run_state = RunState::Stopped;
                 }
@@ -456,16 +540,18 @@ impl eframe::App for OscilloscopeApp {
             }
         });
         if let Some(image) = screenshot_image {
-            match save_viewport_jpg(&image, &self.screenshot_directory) {
-                Ok(path) => {
-                    self.screenshot_status = format!("JPG saved: {}", path.display());
+            if let Some(path) = self.screenshot_path_pending.take() {
+                match save_viewport_jpg(&image, &path) {
+                    Ok(path) => {
+                        self.screenshot_status = format!("JPG saved: {}", path.file_name().and_then(|name| name.to_str()).unwrap_or("screenshot.jpg"));
+                    }
+                    Err(error) => {
+                        self.screenshot_status = format!("Error saving JPG: {error}");
+                    }
                 }
-                Err(error) => {
-                    self.screenshot_status = format!("Error saving JPG: {error}");
-                }
+                self.screenshot_status_until =
+                    Some(std::time::Instant::now() + std::time::Duration::from_secs(15));
             }
-            self.screenshot_status_until =
-                Some(std::time::Instant::now() + std::time::Duration::from_secs(15));
         }
 
         // SINGLE requests exactly one new acquisition in this update.
@@ -480,6 +566,7 @@ impl eframe::App for OscilloscopeApp {
 
                     let tek_setup_pending = self.tek_mode && self.tek_setup_rx.is_some();
                     if ui.add_enabled(!tek_setup_pending, egui::Button::new("RUN")).clicked() {
+                        self.capture_loaded = false;
                         self.started_at = Instant::now();
                         if self.tek_mode {
                             self.start_tek_worker(true);
@@ -493,6 +580,7 @@ impl eframe::App for OscilloscopeApp {
                         self.acquisition_status = if self.tek_acquiring { "Stopping after current USB transfer...".into() } else { "Acquisition stopped".into() };
                     }
                     if ui.add_enabled(!tek_setup_pending, egui::Button::new("SINGLE")).clicked() {
+                        self.capture_loaded = false;
                         self.started_at = Instant::now();
                         if self.tek_mode {
                             self.start_tek_worker(false);
@@ -535,6 +623,7 @@ impl eframe::App for OscilloscopeApp {
                 let source_changed = ui.radio_value(&mut selected_source, 0, "Use Tektronix TBS1062").changed()
                     | ui.radio_value(&mut selected_source, 1, "Simulation").changed();
                 if source_changed {
+                    self.capture_loaded = false;
                     let use_tek = selected_source == 0;
                     if use_tek != self.tek_mode {
                         self.tek_mode = use_tek;
@@ -542,12 +631,13 @@ impl eframe::App for OscilloscopeApp {
                             self.ch1_enabled = true;
                             self.ch2_enabled = true;
                             self.tek_both_channels = true;
-                            self.tek_autostart_pending = true;
                             if self.tek_acquiring {
+                                self.tek_autostart_pending = true;
                                 if let Some(flag) = &self.tek_continue { flag.store(false, Ordering::Relaxed); }
                                 self.acquisition_status = "Waiting for the previous USB acquisition to stop...".into();
                             } else {
-                                self.start_tek_setup_refresh();
+                                self.tek_autostart_pending = false;
+                                self.start_tek_worker(true);
                             }
                         } else {
                             self.tek_autostart_pending = false;
@@ -557,7 +647,6 @@ impl eframe::App for OscilloscopeApp {
                         }
                     }
                 }
-                ui.weak(&self.acquisition_status);
                 ui.add_space(12.0);
                 ui.heading("CHANNELS");
                 ui.separator();
@@ -570,6 +659,32 @@ impl eframe::App for OscilloscopeApp {
                     ui.checkbox(&mut self.ch1_enabled, "");
                     ui.colored_label(CH1_COLOR, "CH1");
                 });
+                let probe_options = [1.0_f32, 10.0, 100.0];
+                let mut ch1_probe_index = probe_options.iter().enumerate()
+                    .min_by(|(_, a), (_, b)| (**a - self.ch1_probe_factor).abs().total_cmp(&(**b - self.ch1_probe_factor).abs()))
+                    .map(|(index, _)| index).unwrap_or(0);
+                egui::ComboBox::from_id_salt("ch1_probe_attenuation")
+                    .selected_text(format!("{:.0}X", self.ch1_probe_factor))
+                    .show_ui(ui, |ui| {
+                        for (index, value) in probe_options.iter().enumerate() {
+                            ui.selectable_value(&mut ch1_probe_index, index, format!("{value:.0}X"));
+                        }
+                    });
+                let selected_ch1_probe = probe_options[ch1_probe_index];
+                if (selected_ch1_probe - self.ch1_probe_factor).abs() > 0.01 {
+                    self.ch1_probe_factor = selected_ch1_probe;
+                    if self.tek_mode {
+                        if let Some(control) = &self.tek_control_tx {
+                            if control.send(TekControlCommand::ChannelProbe(acquisition::tek_scope::Channel::Ch1, selected_ch1_probe as f64)).is_ok() {
+                                self.acquisition_status = "Sending CH1 probe attenuation to TBS1062; waiting for readback...".into();
+                            } else {
+                                self.acquisition_status = "CH1 PROBE command queue is unavailable.".into();
+                            }
+                        } else {
+                            self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into();
+                        }
+                    }
+                }
                 if self.tek_mode {
                     let mut scale_index = VERTICAL_SCALE_OPTIONS.iter().enumerate()
                         .min_by(|(_, a), (_, b)| (*a - self.ch1_volts_div).abs().total_cmp(&(*b - self.ch1_volts_div).abs()))
@@ -595,9 +710,14 @@ impl eframe::App for OscilloscopeApp {
                     }
                     let mut position = if self.ch1_volts_div > 0.0 { self.ch1_offset_v / self.ch1_volts_div } else { 0.0 };
                     if ui.add(egui::Slider::new(&mut position, -4.0..=4.0).text("Position (div)")).changed() {
-                        self.ch1_offset_v = position * self.ch1_volts_div;
                         if let Some(control) = &self.tek_control_tx {
-                            let _ = control.send(TekControlCommand::ChannelPosition(acquisition::tek_scope::Channel::Ch1, position as f64));
+                            if control.send(TekControlCommand::ChannelPosition(acquisition::tek_scope::Channel::Ch1, position as f64)).is_ok() {
+                                self.acquisition_status = "CH1 POSITION sent; waiting for TBS1062 readback...".into();
+                            } else {
+                                self.acquisition_status = "CH1 POSITION command queue is unavailable.".into();
+                            }
+                        } else {
+                            self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into();
                         }
                     }
                 } else {
@@ -610,6 +730,31 @@ impl eframe::App for OscilloscopeApp {
                     ui.checkbox(&mut self.ch2_enabled, "");
                     ui.colored_label(CH2_COLOR, "CH2");
                 });
+                let mut ch2_probe_index = probe_options.iter().enumerate()
+                    .min_by(|(_, a), (_, b)| (**a - self.ch2_probe_factor).abs().total_cmp(&(**b - self.ch2_probe_factor).abs()))
+                    .map(|(index, _)| index).unwrap_or(0);
+                egui::ComboBox::from_id_salt("ch2_probe_attenuation")
+                    .selected_text(format!("{:.0}X", self.ch2_probe_factor))
+                    .show_ui(ui, |ui| {
+                        for (index, value) in probe_options.iter().enumerate() {
+                            ui.selectable_value(&mut ch2_probe_index, index, format!("{value:.0}X"));
+                        }
+                    });
+                let selected_ch2_probe = probe_options[ch2_probe_index];
+                if (selected_ch2_probe - self.ch2_probe_factor).abs() > 0.01 {
+                    self.ch2_probe_factor = selected_ch2_probe;
+                    if self.tek_mode {
+                        if let Some(control) = &self.tek_control_tx {
+                            if control.send(TekControlCommand::ChannelProbe(acquisition::tek_scope::Channel::Ch2, selected_ch2_probe as f64)).is_ok() {
+                                self.acquisition_status = "Sending CH2 probe attenuation to TBS1062; waiting for readback...".into();
+                            } else {
+                                self.acquisition_status = "CH2 PROBE command queue is unavailable.".into();
+                            }
+                        } else {
+                            self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into();
+                        }
+                    }
+                }
                 if self.tek_mode {
                     let mut scale_index = VERTICAL_SCALE_OPTIONS.iter().enumerate()
                         .min_by(|(_, a), (_, b)| (*a - self.ch2_volts_div).abs().total_cmp(&(*b - self.ch2_volts_div).abs()))
@@ -635,9 +780,14 @@ impl eframe::App for OscilloscopeApp {
                     }
                     let mut position = if self.ch2_volts_div > 0.0 { self.ch2_offset_v / self.ch2_volts_div } else { 0.0 };
                     if ui.add(egui::Slider::new(&mut position, -4.0..=4.0).text("Position (div)")).changed() {
-                        self.ch2_offset_v = position * self.ch2_volts_div;
                         if let Some(control) = &self.tek_control_tx {
-                            let _ = control.send(TekControlCommand::ChannelPosition(acquisition::tek_scope::Channel::Ch2, position as f64));
+                            if control.send(TekControlCommand::ChannelPosition(acquisition::tek_scope::Channel::Ch2, position as f64)).is_ok() {
+                                self.acquisition_status = "CH2 POSITION sent; waiting for TBS1062 readback...".into();
+                            } else {
+                                self.acquisition_status = "CH2 POSITION command queue is unavailable.".into();
+                            }
+                        } else {
+                            self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into();
                         }
                     }
                 } else {
@@ -668,7 +818,12 @@ impl eframe::App for OscilloscopeApp {
                     1e-3, 2.5e-3, 5e-3, 10e-3, 25e-3, 50e-3, 100e-3, 250e-3, 500e-3,
                     1.0, 2.5, 5.0, 10.0, 25.0, 50.0,
                 ];
-                if self.tek_mode {
+                if self.capture_loaded {
+                    // A loaded CSV owns its horizontal scale. Do not snap it
+                    // to the nearest hardware/simulator preset.
+                    ui.label(format!("{} /div", format_timebase(self.timebase_ms_div / 1000.0)));
+                    ui.weak("Loaded capture: original file TIMEBASE");
+                } else if self.tek_mode {
                     let mut selected = TIMEBASE_OPTIONS_S.iter().enumerate()
                         .min_by(|(_, a), (_, b)| (*a - self.timebase_ms_div / 1000.0).abs()
                             .total_cmp(&(*b - self.timebase_ms_div / 1000.0).abs()))
@@ -716,6 +871,9 @@ impl eframe::App for OscilloscopeApp {
                 ui.heading("TRIGGER");
                 ui.separator();
 
+                let previous_trigger_source = self.trigger_source;
+                let previous_trigger_mode = self.trigger_mode;
+                let previous_trigger_slope = self.trigger_slope;
                 ui.label("Source");
                 egui::ComboBox::from_id_salt("trigger_source")
                     .selected_text(match self.trigger_source {
@@ -751,21 +909,66 @@ impl eframe::App for OscilloscopeApp {
                         ui.selectable_value(&mut self.trigger_slope, TriggerSlope::Falling, "Falling edge");
                     });
 
+                let previous_trigger_level = self.trigger_level_v;
                 let trigger_level_response = ui.add(
                     egui::Slider::new(&mut self.trigger_level_v, -8.0..=8.0)
                         .text("Level (V)"),
                 );
+
+                // Debounce all trigger controls together: wait 300 ms after the
+                // most recent change, then send one consolidated configuration.
+                let trigger_controls_changed =
+                    self.trigger_source != previous_trigger_source
+                    || self.trigger_mode != previous_trigger_mode
+                    || self.trigger_slope != previous_trigger_slope
+                    || (self.trigger_level_v - previous_trigger_level).abs() > 1.0e-6;
+                if self.tek_mode && trigger_controls_changed {
+                    self.trigger_update_deadline =
+                        Some(Instant::now() + Duration::from_millis(300));
+                }
                 if trigger_level_response.dragged() || trigger_level_response.changed() {
-                    // Keep showing the line while the user is dragging it.
-                    // After release, it disappears after 700 ms.
                     self.trigger_level_line_until =
                         Instant::now() + Duration::from_millis(700);
                 }
+                if self.tek_mode
+                    && self.trigger_update_deadline
+                        .map(|deadline| Instant::now() >= deadline)
+                        .unwrap_or(false)
+                {
+                    if let Some(tx) = &self.tek_control_tx {
+                        let source = match self.trigger_source {
+                            TriggerSource::Ch1 => acquisition::tek_scope::TriggerSource::Ch1,
+                            TriggerSource::Ch2 => acquisition::tek_scope::TriggerSource::Ch2,
+                        };
+                        let slope = match self.trigger_slope {
+                            TriggerSlope::Rising => acquisition::tek_scope::TriggerSlope::Rising,
+                            TriggerSlope::Falling => acquisition::tek_scope::TriggerSlope::Falling,
+                        };
+                        let mode = match self.trigger_mode {
+                            TriggerMode::Auto => acquisition::tek_scope::TriggerMode::Auto,
+                            TriggerMode::Normal | TriggerMode::Manual => acquisition::tek_scope::TriggerMode::Normal,
+                        };
+                        if tx.send(TekControlCommand::TriggerSettings {
+                            source, slope, mode, level_v: self.trigger_level_v as f64,
+                        }).is_ok() {
+                            self.acquisition_status = "Updating trigger settings; acquisition paused briefly...".into();
+                        } else {
+                            self.acquisition_status = "Trigger settings queue is unavailable.".into();
+                        }
+                    }
+                    self.trigger_update_deadline = None;
+                }
 
                 if ui.button("FORCE TRIGGER").clicked() {
-                    self.run_state = RunState::Single;
-                    self.started_at = Instant::now();
-                    single_requested = true;
+                    if self.tek_mode {
+                        if let Some(tx) = &self.tek_control_tx {
+                            let _ = tx.send(TekControlCommand::ForceTrigger);
+                        }
+                    } else {
+                        self.run_state = RunState::Single;
+                        self.started_at = Instant::now();
+                        single_requested = true;
+                    }
                 }
 
                 ui.add_space(16.0);
@@ -841,14 +1044,50 @@ impl eframe::App for OscilloscopeApp {
                 ui.checkbox(&mut self.show_measurements, "Show measurements");
 
                 ui.add_space(12.0);
+                ui.heading("CAPTURE FILE");
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button("SAVE CAPTURE").clicked() {
+                        match save_capture_csv(self) {
+                            Ok(path) => self.capture_file_status = format!("Saved: {}", path.file_name().and_then(|name| name.to_str()).unwrap_or("capture.csv")),
+                            Err(error) => self.capture_file_status = format!("Save error: {error}"),
+                        }
+                    }
+                    if ui.button("LOAD CAPTURE").clicked() {
+                        match load_capture_csv() {
+                            Ok(Some(capture)) => {
+                                self.ch1_samples = capture.ch1;
+                                self.ch2_samples = capture.ch2;
+                                self.ch1_enabled = !self.ch1_samples.is_empty();
+                                self.ch2_enabled = !self.ch2_samples.is_empty();
+                                self.ch1_sample_rate_hz = capture.ch1_rate_hz;
+                                self.ch2_sample_rate_hz = capture.ch2_rate_hz;
+                                self.record_duration_s = capture.duration_s;
+                                self.timebase_ms_div = capture.timebase_s_div * 1000.0;
+                                self.ch1_volts_div = capture.ch1_volts_div;
+                                self.ch2_volts_div = capture.ch2_volts_div;
+                                self.ch1_probe_factor = capture.ch1_probe_factor;
+                                self.ch2_probe_factor = capture.ch2_probe_factor;
+                                self.ch1_offset_v = capture.ch1_offset_v;
+                                self.ch2_offset_v = capture.ch2_offset_v;
+                                self.view_center_s = self.record_duration_s * 0.5;
+                                self.run_state = RunState::Stopped;
+                                self.capture_loaded = true;
+                                self.acquisition_time = Local::now();
+                                self.capture_file_status = format!("Loaded: {}", capture.file_name);
+                                self.acquisition_status = "Loaded CSV capture - acquisition held".into();
+                                if let Some(flag) = &self.tek_continue { flag.store(false, Ordering::Relaxed); }
+                            }
+                            Ok(None) => {}
+                            Err(error) => self.capture_file_status = format!("Load error: {error}"),
+                        }
+                    }
+                });
+                if !self.capture_file_status.is_empty() { ui.weak(&self.capture_file_status); }
+
+                ui.add_space(12.0);
                 ui.heading("SCREENSHOT");
                 ui.separator();
-                ui.label("Destination folder:");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.screenshot_directory)
-                        .desired_width(f32::INFINITY),
-                );
-
                 if self.screenshot_status_until.is_some_and(|until| std::time::Instant::now() >= until) {
                     self.screenshot_status.clear();
                     self.screenshot_status_until = None;
@@ -914,19 +1153,28 @@ impl eframe::App for OscilloscopeApp {
                     if !self.tek_mode { ui.weak("SIM: 200 kS/s, 1 s record/channel"); }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("SAVE SCREENSHOT").clicked() {
-                            self.screenshot_status = "Capturing screenshot...".to_owned();
-                            self.screenshot_status_until = Some(
-                                std::time::Instant::now() + std::time::Duration::from_secs(15)
-                            );
-                            ctx.send_viewport_cmd(
-                                egui::ViewportCommand::Screenshot(Default::default())
-                            );
+                            let default_name = format!("Rust_scope_{}.jpg", Local::now().format("%Y%m%d_%H%M%S"));
+                            if let Some(path) = rfd::FileDialog::new()
+                                .set_file_name(&default_name)
+                                .add_filter("JPEG image", &["jpg", "jpeg"])
+                                .save_file()
+                            {
+                                self.screenshot_path_pending = Some(path);
+                                self.screenshot_status = "Capturing screenshot...".to_owned();
+                                self.screenshot_status_until = Some(
+                                    std::time::Instant::now() + std::time::Duration::from_secs(15)
+                                );
+                                ctx.send_viewport_cmd(
+                                    egui::ViewportCommand::Screenshot(Default::default())
+                                );
+                            }
                         }
                         if !self.screenshot_status.is_empty() {
                             ui.weak(&self.screenshot_status);
                         }
                     });
                 });
+                ui.label(&self.acquisition_status);
             });
 
         egui::CentralPanel::default()
@@ -971,7 +1219,8 @@ impl eframe::App for OscilloscopeApp {
                         } else {
                             (self.ch1_volts_div, self.ch1_offset_v)
                         };
-                        let offset_v = if self.tek_mode { 0.0 } else { channel_position_v };
+                        // Use the same channel POSITION reference as the rendered C/D lines.
+                            let offset_v = channel_position_v;
                         let ppv = (plot_rect.height() / 8.0) / volts_div.max(0.001);
                         let y_c = plot_rect.center().y
                             - (self.cursor_c_v + offset_v) * ppv;
@@ -1020,7 +1269,8 @@ impl eframe::App for OscilloscopeApp {
                             } else {
                                 (self.ch1_volts_div, self.ch1_offset_v)
                             };
-                            let offset_v = if self.tek_mode { 0.0 } else { channel_position_v };
+                            // Use the same channel POSITION reference as the rendered C/D lines.
+                            let offset_v = channel_position_v;
                             let ppv = (plot_rect.height() / 8.0) / volts_div.max(0.001);
                             let y_c = plot_rect.center().y - (self.cursor_c_v + offset_v) * ppv;
                             let y_d = plot_rect.center().y - (self.cursor_d_v + offset_v) * ppv;
@@ -1087,7 +1337,8 @@ impl eframe::App for OscilloscopeApp {
                             } else {
                                 (self.ch1_volts_div, self.ch1_offset_v)
                             };
-                            let offset_v = if self.tek_mode { 0.0 } else { channel_position_v };
+                            // Use the same channel POSITION reference as the rendered C/D lines.
+                            let offset_v = channel_position_v;
                             let pixels_per_volt =
                                 (plot_rect.height() / 8.0) / volts_div.max(0.001);
                             let cursor_voltage =
@@ -1253,11 +1504,42 @@ impl eframe::App for OscilloscopeApp {
                     TriggerSource::Ch1 => (self.ch1_volts_div, self.ch1_offset_v),
                     TriggerSource::Ch2 => (self.ch2_volts_div, self.ch2_offset_v),
                 };
-                let trigger_display_offset = if self.tek_mode { 0.0 } else { trigger_offset };
+                // Trigger level is expressed relative to the selected channel's
+                // zero reference. Include that channel's POSITION when mapping volts to screen Y.
                 let trigger_y = plot_rect.center().y
-                    - (self.trigger_level_v + trigger_display_offset)
+                    - (self.trigger_level_v + trigger_offset)
                         * (plot_rect.height() / 8.0)
                         / trigger_volts_div.max(0.001);
+
+                // Tektronix-style trigger markers: CH1 on the left, CH2 on the right.
+                // Both triangles point inward toward the waveform area.
+                if self.tek_mode
+                    && trigger_y >= plot_rect.top()
+                    && trigger_y <= plot_rect.bottom()
+                {
+                    let marker_color = match self.trigger_source {
+                        TriggerSource::Ch1 => Color32::from_rgb(255, 230, 0),
+                        TriggerSource::Ch2 => Color32::from_rgb(0, 210, 255),
+                    };
+                    let marker_points = match self.trigger_source {
+                        TriggerSource::Ch1 => vec![
+                            Pos2::new(plot_rect.left() + 1.0, trigger_y),
+                            Pos2::new(plot_rect.left() - 13.0, trigger_y - 8.0),
+                            Pos2::new(plot_rect.left() - 13.0, trigger_y + 8.0),
+                        ],
+                        TriggerSource::Ch2 => vec![
+                            Pos2::new(plot_rect.right() - 1.0, trigger_y),
+                            Pos2::new(plot_rect.right() + 13.0, trigger_y - 8.0),
+                            Pos2::new(plot_rect.right() + 13.0, trigger_y + 8.0),
+                        ],
+                    };
+                    painter.add(egui::Shape::convex_polygon(
+                        marker_points,
+                        marker_color,
+                        Stroke::new(1.0_f32, marker_color),
+                    ));
+                }
+
                 if Instant::now() < self.trigger_level_line_until
                     && trigger_y >= plot_rect.top()
                     && trigger_y <= plot_rect.bottom()
@@ -1284,7 +1566,10 @@ impl eframe::App for OscilloscopeApp {
                 // - NORMAL: updates only when a valid crossing is possible.
                 // - MANUAL: acquires only when FORCE TRIGGER is pressed.
                 // SINGLE acquires once and freezes the waveform.
-                let elapsed = self.started_at.elapsed().as_secs_f32();
+                // Keep simulation phase calculations bounded. Using the total
+                // elapsed runtime in f32 loses fractional precision over time,
+                // which makes both sampled waveforms visibly jitter/serrate.
+                let elapsed = self.started_at.elapsed().as_secs_f64();
                 let trigger_is_ch1 = self.trigger_source == TriggerSource::Ch1;
                 let source_enabled = if trigger_is_ch1 {
                     self.ch1_enabled
@@ -1301,6 +1586,9 @@ impl eframe::App for OscilloscopeApp {
                 } else {
                     self.ch2_frequency_hz
                 };
+                let source_elapsed_s = phase_time_within_period(elapsed, source_frequency);
+                let ch1_elapsed_s = phase_time_within_period(elapsed, self.ch1_frequency_hz);
+                let ch2_elapsed_s = phase_time_within_period(elapsed, self.ch2_frequency_hz);
                 let rising = self.trigger_slope == TriggerSlope::Rising;
                 let aligned_phase = if source_enabled {
                     trigger_aligned_phase(
@@ -1308,7 +1596,7 @@ impl eframe::App for OscilloscopeApp {
                         source_frequency,
                         self.trigger_level_v,
                         rising,
-                        elapsed,
+                        source_elapsed_s,
                     )
                 } else {
                     None
@@ -1353,7 +1641,7 @@ impl eframe::App for OscilloscopeApp {
                         self.ch1_amplitude_v,
                         self.ch1_frequency_hz,
                         ch1_phase,
-                        elapsed,
+                        ch1_elapsed_s,
                     );
                     self.ch2_samples = capture_wave(
                         CAPTURE_SAMPLES,
@@ -1361,7 +1649,7 @@ impl eframe::App for OscilloscopeApp {
                         self.ch2_amplitude_v,
                         self.ch2_frequency_hz,
                         ch2_phase,
-                        elapsed,
+                        ch2_elapsed_s,
                     );
                     self.view_center_s = self.record_duration_s * 0.5;
 
@@ -1429,14 +1717,14 @@ impl eframe::App for OscilloscopeApp {
                         format!("{:.3} us/div", self.timebase_ms_div * 1000.0)
                     };
                     let line1 = format!(
-                        "TEKTRONIX TBS1062   |   TIMEBASE: {}   |   CH1: {:.4} V/div  POS: {:+.3} div   |   CH2: {:.4} V/div  POS: {:+.3} div",
-                        timebase, self.ch1_volts_div,
+                        "TEKTRONIX TBS1062   |   TIMEBASE: {}   |   CH1: {:.4} V/div  PROBE: {:.0}X  POS: {:+.3} div   |   CH2: {:.4} V/div  PROBE: {:.0}X  POS: {:+.3} div",
+                        timebase, self.ch1_volts_div, self.ch1_probe_factor,
                         if self.ch1_volts_div > 0.0 { self.ch1_offset_v / self.ch1_volts_div } else { 0.0 },
-                        self.ch2_volts_div,
+                        self.ch2_volts_div, self.ch2_probe_factor,
                         if self.ch2_volts_div > 0.0 { self.ch2_offset_v / self.ch2_volts_div } else { 0.0 },
                     );
                     let line2 = format!(
-                        "POINTS: CH1 {}  CH2 {}   |   SAMPLE RATE: CH1 {:.3} MS/s  CH2 {:.3} MS/s   |   ACQUIRED: {}   |   Coupling / probe / trigger: not queried by this version",
+                        "POINTS: CH1 {}  CH2 {}   |   SAMPLE RATE: CH1 {:.3} MS/s  CH2 {:.3} MS/s   |   ACQUIRED: {}",
                         self.ch1_samples.len(), self.ch2_samples.len(),
                         self.ch1_sample_rate_hz / 1_000_000.0,
                         self.ch2_sample_rate_hz / 1_000_000.0,
@@ -1485,7 +1773,7 @@ fn format_timebase(seconds: f32) -> String {
 
 fn save_viewport_jpg(
     image: &egui::ColorImage,
-    destination_directory: &str,
+    path: &std::path::Path,
 ) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
     let width = image.size[0] as u32;
     let height = image.size[1] as u32;
@@ -1501,18 +1789,8 @@ fn save_viewport_jpg(
         ImageBuffer::from_raw(width, height, rgb_pixels)
             .ok_or("Could not convert captured image")?;
 
-    let filename = format!(
-        "Rust_scope_{}.jpg",
-        Local::now().format("%Y%m%d_%H%M%S")
-    );
-    let directory = std::path::Path::new(destination_directory.trim());
-    if destination_directory.trim().is_empty() {
-        return Err("Enter the screenshot destination folder".into());
-    }
-    let path = directory.join(filename);
-    rgb_image.save_with_format(&path, image::ImageFormat::Jpeg)?;
-
-    Ok(path)
+    rgb_image.save_with_format(path, image::ImageFormat::Jpeg)?;
+    Ok(path.to_path_buf())
 }
 
 
@@ -1590,6 +1868,16 @@ fn draw_graticule(
     );
 }
 
+// Reduce elapsed runtime to the current signal period before using f32
+// sample-time arithmetic. This prevents long-running simulation phase drift.
+fn phase_time_within_period(elapsed_s: f64, frequency_hz: f32) -> f32 {
+    if !elapsed_s.is_finite() || !frequency_hz.is_finite() || frequency_hz <= 0.0 {
+        return 0.0;
+    }
+    let period_s = 1.0 / frequency_hz as f64;
+    elapsed_s.rem_euclid(period_s) as f32
+}
+
 // Calculates the phase required for the trigger-source signal to cross
 // the selected level exactly at the horizontal center of the screen.
 fn trigger_aligned_phase(
@@ -1646,7 +1934,7 @@ fn draw_captured_wave(
     rect: Rect,
     color: Color32,
     volts_div: f32,
-    offset_v: f32,
+    position_v: f32,
     samples: &[f32],
     sample_rate_hz: f32,
     view_start_s: f32,
@@ -1660,16 +1948,13 @@ fn draw_captured_wave(
     let record_duration_s = samples.len() as f32 / sample_rate_hz;
     let visible_span = visible_time_span_s.clamp(0.000_001, record_duration_s);
     let view_start_s = view_start_s.clamp(0.0, (record_duration_s - visible_span).max(0.0));
-    // Both channels use the same physical screen reference: the plot center.
-    // POSITION is specified by the TBS1062 in divisions, not in an independent
-    // pixel coordinate system. Convert the stored voltage offset back to divs
-    // and apply it to the signal's own V/div scale.
+    // WFMPre converts ADC samples to volts; POSITION is a separate
+    // display translation. Positive POSITION moves the trace upward.
     let pixels_per_div = rect.height() / 8.0;
     let volts_per_div = volts_div.max(0.001);
-    let position_div = offset_v / volts_per_div;
     let center_y = rect.center().y;
     let volts_to_screen_y = |volts: f32| {
-        center_y - (volts / volts_per_div + position_div) * pixels_per_div
+        center_y - ((volts + position_v) / volts_per_div) * pixels_per_div
     };
     let stroke = Stroke::new(1.5_f32, color);
     let mut previous: Option<Pos2> = None;
@@ -1813,6 +2098,8 @@ fn draw_axis_labels(
 
         for i in 0..=8 {
             let y = rect.top() + rect.height() * i as f32 / 8.0;
+            // Axis labels describe the voltage at each screen division.
+            // Convert screen division to the channel's actual voltage, accounting for POSITION.
             let volts = (4.0 - i as f32) * ch1_volts_div - ch1_offset_v;
             painter.text(
                 Pos2::new(rect.left() - 7.0, y),
@@ -1840,6 +2127,7 @@ fn draw_axis_labels(
 
         for i in 0..=8 {
             let y = rect.top() + rect.height() * i as f32 / 8.0;
+            // CH2 has its own independent zero reference and vertical position.
             let volts = (4.0 - i as f32) * ch2_volts_div - ch2_offset_v;
             painter.text(
                 Pos2::new(rect.right() + 7.0, y),
@@ -1857,4 +2145,163 @@ fn draw_axis_labels(
             CH2_COLOR,
         );
     }
+}
+
+
+struct LoadedCapture {
+    file_name: String,
+    ch1: Vec<f32>, ch2: Vec<f32>,
+    ch1_rate_hz: f32, ch2_rate_hz: f32,
+    duration_s: f32, timebase_s_div: f32,
+    ch1_volts_div: f32, ch2_volts_div: f32,
+    ch1_probe_factor: f32, ch2_probe_factor: f32,
+    ch1_offset_v: f32, ch2_offset_v: f32,
+}
+
+fn save_capture_csv(app: &OscilloscopeApp) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+    use std::io::Write;
+    if app.ch1_samples.is_empty() && app.ch2_samples.is_empty() {
+        return Err("There is no waveform capture to save".into());
+    }
+    // Use one local timestamp for both the filename and CSV metadata.
+    // This keeps them identical even if the Save As dialog remains open.
+    let saved_at = Local::now();
+    let default_name = format!("TBS1062_datalog_data_{}.csv", saved_at.format("%Y%m%d_%H%M%S"));
+    let Some(path) = rfd::FileDialog::new().set_file_name(&default_name)
+        .add_filter("CSV waveform", &["csv"]).save_file() else {
+        return Err("Save cancelled".into());
+    };
+    let count = app.ch1_samples.len().max(app.ch2_samples.len());
+    let rate = if !app.ch1_samples.is_empty() { app.ch1_sample_rate_hz } else { app.ch2_sample_rate_hz };
+    if !rate.is_finite() || rate <= 0.0 { return Err("Invalid sample rate".into()); }
+    let dt = 1.0 / rate;
+    let timebase = (app.timebase_ms_div / 1000.0).max(1.0e-12);
+    let mut file = std::fs::File::create(&path)?;
+    let mut metadata = vec![
+        "TEKTRONIX".to_string(), "Model,TBS1062".to_string(),
+        "Model of Origin,TBS1062".to_string(),
+        format!("Date Saved,{}", saved_at.format("%d/%m/%Y")),
+        format!("Time Saved,{}", saved_at.format("%H:%M:%S")),
+        "Data Start Row,34".to_string(), "Waveform Type,ANALOG".to_string(),
+        "Point Format,Y".to_string(), "Horizontal Units,s".to_string(),
+        format!("Horizontal Scale,{:.12E}", timebase),
+        "Horizontal Delay,0".to_string(), format!("Sample Interval,{:.12E}", dt),
+        format!("Record Length,{}", count), format!("Zero Index,{}", count / 2),
+        "Timestamp,timestamp not available".to_string(), "Gating,0.0% to 100.0%".to_string(),
+        format!("Probe Attenuation CH1,{}X", app.ch1_probe_factor),
+        format!("Probe Attenuation CH2,{}X", app.ch2_probe_factor),
+        "Vertical Units,Volts".to_string(),
+        format!("Vertical Scale CH1,{:.9}", app.ch1_volts_div),
+        format!("Vertical Scale CH2,{:.9}", app.ch2_volts_div),
+        format!("Vertical Position CH1,{:.9}", app.ch1_offset_v),
+        format!("Vertical Position CH2,{:.9}", app.ch2_offset_v),
+    ];
+    while metadata.len() < 32 { metadata.push(String::new()); }
+    for line in metadata { writeln!(file, "{line}")?; }
+    writeln!(file, "TIME,CH1,CH2")?;
+    for i in 0..count {
+        let t = (i as f64 - count as f64 * 0.5) * dt as f64;
+        let a = app.ch1_samples.get(i).map(|v| format!("{v:.9E}")).unwrap_or_default();
+        let b = app.ch2_samples.get(i).map(|v| format!("{v:.9E}")).unwrap_or_default();
+        writeln!(file, "{t:.12E},{a},{b}")?;
+    }
+    Ok(path)
+}
+
+fn load_capture_csv() -> Result<Option<LoadedCapture>, Box<dyn std::error::Error>> {
+    let Some(path) = rfd::FileDialog::new().add_filter("CSV waveform", &["csv"]).pick_file() else {
+        return Ok(None);
+    };
+    let file_name = path.file_name().and_then(|name| name.to_str()).unwrap_or("capture.csv").to_owned();
+    let content = std::fs::read_to_string(&path)?;
+    let mut ch1_col = None;
+    let mut ch2_col = None;
+    let mut ch1 = Vec::new();
+    let mut ch2 = Vec::new();
+    let mut times = Vec::new();
+    let mut timebase = 0.005_f32;
+    let mut vdiv1 = 2.0_f32;
+    let mut vdiv2 = 2.0_f32;
+    let mut probe1 = 1.0_f32;
+    let mut probe2 = 1.0_f32;
+    // TekScope exports a single global Probe Attenuation field. Its
+    // waveform values are normalized here to the probe-tip voltage.
+    // RUST_scope exports per-channel fields and already stores volts, so
+    // those files must not be scaled a second time.
+    let mut tek_scope_probe_factor: Option<f32> = None;
+    let mut offset1 = 0.0_f32;
+    let mut offset2 = 0.0_f32;
+    let mut in_data = false;
+
+    for line in content.lines() {
+        let line = line.trim().trim_start_matches('\u{feff}');
+        let upper = line.to_ascii_uppercase();
+        let value = line.split(',').nth(1).unwrap_or("").trim();
+        if upper.starts_with("HORIZONTAL SCALE,") {
+            if let Ok(v) = value.parse() { timebase = v; }
+        } else if upper.starts_with("VERTICAL SCALE CH1,") {
+            if let Ok(v) = value.parse() { vdiv1 = v; }
+        } else if upper.starts_with("VERTICAL SCALE CH2,") {
+            if let Ok(v) = value.parse() { vdiv2 = v; }
+        } else if upper.starts_with("VERTICAL SCALE,") {
+            if let Ok(v) = value.parse() { vdiv1 = v; vdiv2 = v; }
+        } else if upper.starts_with("PROBE ATTENUATION CH1,") {
+            if let Ok(v) = value.trim_end_matches('X').parse() { probe1 = v; }
+        } else if upper.starts_with("PROBE ATTENUATION CH2,") {
+            if let Ok(v) = value.trim().trim_matches('"').trim_end_matches('X').parse::<f32>() {
+                if v.is_finite() && v > 0.0 { probe2 = v; }
+            }
+        } else if upper.starts_with("PROBE ATTENUATION,") {
+            // Original TekScope CSV uses the singular global field
+            // (for example: Probe Attenuation,10X or 100X).
+            if let Ok(v) = value.trim().trim_matches('"').trim_end_matches('X').parse::<f32>() {
+                if v.is_finite() && v > 0.0 {
+                    tek_scope_probe_factor = Some(v);
+                    probe1 = v;
+                    probe2 = v;
+                }
+            }
+        } else if upper.starts_with("VERTICAL POSITION CH1,") {
+            if let Ok(v) = value.parse() { offset1 = v; }
+        } else if upper.starts_with("VERTICAL POSITION CH2,") {
+            if let Ok(v) = value.parse() { offset2 = v; }
+        }
+        let fields: Vec<&str> = line.split(',').map(str::trim).collect();
+        if fields.first().is_some_and(|v| v.eq_ignore_ascii_case("TIME")) {
+            ch1_col = fields.iter().position(|v| v.eq_ignore_ascii_case("CH1"));
+            ch2_col = fields.iter().position(|v| v.eq_ignore_ascii_case("CH2"));
+            in_data = true;
+            continue;
+        }
+        if !in_data { continue; }
+        let Some(t) = fields.first().and_then(|v| v.parse::<f64>().ok()) else { continue; };
+        times.push(t);
+        if let Some(col) = ch1_col {
+            if let Some(mut v) = fields.get(col).and_then(|v| v.parse::<f32>().ok()) {
+                if let Some(factor) = tek_scope_probe_factor { v /= factor; }
+                ch1.push(v);
+            }
+        }
+        if let Some(col) = ch2_col {
+            if let Some(mut v) = fields.get(col).and_then(|v| v.parse::<f32>().ok()) {
+                if let Some(factor) = tek_scope_probe_factor { v /= factor; }
+                ch2.push(v);
+            }
+        }
+    }
+    if times.len() < 2 || (ch1.is_empty() && ch2.is_empty()) {
+        return Err("CSV waveform table not found. Expected a TIME column and CH1 and/or CH2.".into());
+    }
+    let dt = (times[1] - times[0]).abs();
+    if !dt.is_finite() || dt <= 0.0 { return Err("Invalid sample interval in CSV".into()); }
+    let rate = (1.0 / dt) as f32;
+    let count = ch1.len().max(ch2.len());
+    Ok(Some(LoadedCapture {
+        file_name,
+        ch1, ch2, ch1_rate_hz: rate, ch2_rate_hz: rate,
+        duration_s: count as f32 / rate, timebase_s_div: timebase,
+        ch1_volts_div: vdiv1, ch2_volts_div: vdiv2,
+        ch1_probe_factor: probe1, ch2_probe_factor: probe2,
+        ch1_offset_v: offset1, ch2_offset_v: offset2,
+    }))
 }

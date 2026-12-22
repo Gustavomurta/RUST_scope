@@ -8,6 +8,7 @@ eframe = "0.33"
 chrono = { version = "0.4", features = ["clock"] }
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 nusb = "0.2.9"
+rfd = "0.15"
 [[bin]]
 name = "rust_scope"
 path = "src/main.rs"
