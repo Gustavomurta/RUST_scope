@@ -68,6 +68,7 @@ enum TekControlCommand {
     Timebase(f64),
     ChannelScale(acquisition::tek_scope::Channel, f64),
     ChannelProbe(acquisition::tek_scope::Channel, f64),
+    ChannelCoupling(acquisition::tek_scope::Channel, String),
     ChannelPosition(acquisition::tek_scope::Channel, f64),
     TriggerSettings {
         source: acquisition::tek_scope::TriggerSource,
@@ -87,6 +88,8 @@ struct OscilloscopeApp {
     // Probe attenuation factors reported by the TBS1062 (e.g. 1, 10, 100).
     ch1_probe_factor: f32,
     ch2_probe_factor: f32,
+    ch1_coupling: String,
+    ch2_coupling: String,
     // Independent vertical offset for each channel, in volts.
     ch1_offset_v: f32,
     ch2_offset_v: f32,
@@ -159,6 +162,8 @@ impl Default for OscilloscopeApp {
             ch2_volts_div: 2.0,
             ch1_probe_factor: 1.0,
             ch2_probe_factor: 1.0,
+            ch1_coupling: String::from("DC"),
+            ch2_coupling: String::from("DC"),
             ch1_offset_v: 0.0,
             ch2_offset_v: 0.0,
             drag_channel: None,
@@ -292,6 +297,13 @@ impl OscilloscopeApp {
                                     .map(|setup| { let _ = setup_tx.send(Ok(setup)); })
                                     .map_err(|error| format!("{:?} PROBE attenuation readback failed: {error}", channel)))
                         },
+                        TekControlCommand::ChannelCoupling(channel, value) => {
+                            scope.set_channel_coupling(channel, &value)
+                                .map_err(|error| format!("{:?} COUPLING command failed: {error}", channel))
+                                .and_then(|()| scope.read_front_panel_setup()
+                                    .map(|setup| { let _ = setup_tx.send(Ok(setup)); })
+                                    .map_err(|error| format!("{:?} COUPLING readback failed: {error}", channel)))
+                        },
                         TekControlCommand::ChannelPosition(channel, value) => {
                             scope.set_channel_position(channel, value)
                                 .map_err(|error| format!("{:?} POSITION command failed: {error}", channel))
@@ -368,6 +380,8 @@ impl eframe::App for OscilloscopeApp {
                     self.ch1_volts_div = setup.ch1_volts_per_div as f32;
                     self.ch1_offset_v = (setup.ch1_position_div * setup.ch1_volts_per_div) as f32;
                     self.ch2_probe_factor = setup.ch2_probe_factor as f32;
+                    self.ch1_coupling = setup.ch1_coupling.clone();
+                    self.ch2_coupling = setup.ch2_coupling.clone();
                     self.ch2_volts_div = setup.ch2_volts_per_div as f32;
                     self.ch2_offset_v = (setup.ch2_position_div * setup.ch2_volts_per_div) as f32;
                     self.trigger_source = match setup.trigger.source {
@@ -686,6 +700,29 @@ impl eframe::App for OscilloscopeApp {
                     }
                 }
                 if self.tek_mode {
+                    let coupling_options = ["AC", "DC", "GND"];
+                    let mut selected = self.ch1_coupling.clone();
+                    egui::ComboBox::from_id_salt("tek_ch1_coupling")
+                        .selected_text(format!("Coupling: {}", selected))
+                        .show_ui(ui, |ui| {
+                            for value in coupling_options {
+                                ui.selectable_value(&mut selected, value.to_string(), value);
+                            }
+                        });
+                    if selected != self.ch1_coupling {
+                        if let Some(control) = &self.tek_control_tx {
+                            if control.send(TekControlCommand::ChannelCoupling(acquisition::tek_scope::Channel::Ch1, selected.clone())).is_ok() {
+                                self.ch1_coupling = selected;
+                                self.acquisition_status = "Sending CH1 COUPLING to TBS1062; waiting for readback...".into();
+                            } else {
+                                self.acquisition_status = "CH1 COUPLING command queue is unavailable.".into();
+                            }
+                        } else {
+                            self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into();
+                        }
+                    }
+                }
+                if self.tek_mode {
                     let mut scale_index = VERTICAL_SCALE_OPTIONS.iter().enumerate()
                         .min_by(|(_, a), (_, b)| (*a - self.ch1_volts_div).abs().total_cmp(&(*b - self.ch1_volts_div).abs()))
                         .map(|(i, _)| i).unwrap_or(7);
@@ -749,6 +786,29 @@ impl eframe::App for OscilloscopeApp {
                                 self.acquisition_status = "Sending CH2 probe attenuation to TBS1062; waiting for readback...".into();
                             } else {
                                 self.acquisition_status = "CH2 PROBE command queue is unavailable.".into();
+                            }
+                        } else {
+                            self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into();
+                        }
+                    }
+                }
+                if self.tek_mode {
+                    let coupling_options = ["AC", "DC", "GND"];
+                    let mut selected = self.ch2_coupling.clone();
+                    egui::ComboBox::from_id_salt("tek_ch2_coupling")
+                        .selected_text(format!("Coupling: {}", selected))
+                        .show_ui(ui, |ui| {
+                            for value in coupling_options {
+                                ui.selectable_value(&mut selected, value.to_string(), value);
+                            }
+                        });
+                    if selected != self.ch2_coupling {
+                        if let Some(control) = &self.tek_control_tx {
+                            if control.send(TekControlCommand::ChannelCoupling(acquisition::tek_scope::Channel::Ch2, selected.clone())).is_ok() {
+                                self.ch2_coupling = selected;
+                                self.acquisition_status = "Sending CH2 COUPLING to TBS1062; waiting for readback...".into();
+                            } else {
+                                self.acquisition_status = "CH2 COUPLING command queue is unavailable.".into();
                             }
                         } else {
                             self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into();
