@@ -376,7 +376,7 @@ fn acquire_on_session(
 
 /// Persistent connection to the Tektronix TBS1062.
 /// Keep this object alive during RUN to avoid reopening the USB device each cycle.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct ScopeSetup {
     pub timebase_s_div: f64,
     pub ch1_probe_factor: f64,
@@ -649,7 +649,7 @@ impl TekScope {
 
     /// Return the most recently confirmed setup without issuing USBTMC queries.
     pub fn cached_setup(&self) -> Result<ScopeSetup, TekError> {
-        self.setup_cache.ok_or_else(|| {
+        self.setup_cache.clone().ok_or_else(|| {
             TekError::Protocol("setup cache is not initialized".into())
         })
     }
@@ -663,7 +663,7 @@ impl TekScope {
             if self.setup_cache.is_none() {
                 self.read_setup()?;
             }
-            let setup = self.setup_cache.expect("setup cache initialized");
+            let setup = self.setup_cache.clone().expect("setup cache initialized");
             let (ch1, ch1_scale) = acquire_on_session(
                 &mut self.tmc, Channel::Ch1, setup.timebase_s_div,
                 setup.ch1_volts_per_div, setup.ch1_position_div,
