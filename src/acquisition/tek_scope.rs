@@ -378,7 +378,6 @@ fn acquire_on_session(
 
 /// Persistent connection to the Tektronix TBS1062.
 /// Keep this object alive during RUN to avoid reopening the USB device each cycle.
-#[derive(Debug, Clone)]
 fn parse_bandwidth_limit(bytes: &[u8], command: &str) -> Result<bool, TekError> {
     let text = String::from_utf8_lossy(bytes);
     match text.trim().trim_matches('"').to_ascii_uppercase().as_str() {
@@ -388,6 +387,7 @@ fn parse_bandwidth_limit(bytes: &[u8], command: &str) -> Result<bool, TekError> 
     }
 }
 
+#[derive(Debug, Clone)]
 pub struct ScopeSetup {
     pub timebase_s_div: f64,
     pub ch1_probe_factor: f64,
