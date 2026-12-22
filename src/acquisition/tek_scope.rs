@@ -236,7 +236,7 @@ fn open_tmc() -> Result<Tmc, TekError> {
     Ok(Tmc { reader, writer, tag: 0 })
 }
 
-fn parse_channel_settings(bytes: &[u8]) -> Result<(f64, f64, f64), TekError> {
+fn parse_channel_settings(bytes: &[u8]) -> Result<(f64, f64, f64, String), TekError> {
     let text = String::from_utf8_lossy(bytes);
     let trimmed = text.trim();
 
@@ -244,7 +244,7 @@ fn parse_channel_settings(bytes: &[u8]) -> Result<(f64, f64, f64), TekError> {
     // PROBE;CURRENTPROBE;SCALE;POSITION;COUPLING;BANDWIDTH;INVERT;YUNIT.
     // Example: 1.0E1;1.0E1;5.0E0;2.0E0;DC;OFF;OFF;"V"
     let fields: Vec<&str> = trimmed.split(';').map(str::trim).collect();
-    let (probe_factor, scale, position) = if fields.len() >= 4
+    let (probe_factor, scale, position, coupling) = if fields.len() >= 5
         && fields[0].parse::<f64>().is_ok()
         && fields[2].parse::<f64>().is_ok()
         && fields[3].parse::<f64>().is_ok()
@@ -253,6 +253,7 @@ fn parse_channel_settings(bytes: &[u8]) -> Result<(f64, f64, f64), TekError> {
             fields[0].parse::<f64>().unwrap(),
             fields[2].parse::<f64>().unwrap(),
             fields[3].parse::<f64>().unwrap(),
+            fields[4].trim_matches('\"').to_ascii_uppercase(),
         )
     } else {
         // VERBOSE responses use named fields. Match complete field names so
@@ -273,7 +274,18 @@ fn parse_channel_settings(bytes: &[u8]) -> Result<(f64, f64, f64), TekError> {
             }
             Err(TekError::Parse(format!("CHx? response is missing {key}: {trimmed}")))
         };
-        (get("PROBE")?, get("SCALE")?, get("POSITION")?)
+        let coupling = trimmed.split(';').find_map(|field| {
+            let field = field.trim();
+            let upper = field.to_ascii_uppercase();
+            if upper == "COUPLING" || upper.starts_with("COUPLING ") || upper.starts_with("COUPLING=") || upper.starts_with("COUPLING:") {
+                let tail = field[8..].trim_start();
+                let tail = tail.strip_prefix('=').or_else(|| tail.strip_prefix(':')).unwrap_or(tail).trim();
+                Some(tail.trim_matches('"').to_ascii_uppercase())
+            } else {
+                None
+            }
+        }).ok_or_else(|| TekError::Parse(format!("CHx? response is missing COUPLING: {trimmed}")))?;
+        (get("PROBE")?, get("SCALE")?, get("POSITION")?, coupling)
     };
 
     if !probe_factor.is_finite() || probe_factor <= 0.0
@@ -281,7 +293,10 @@ fn parse_channel_settings(bytes: &[u8]) -> Result<(f64, f64, f64), TekError> {
     {
         return Err(TekError::Parse(format!("invalid PROBE/SCALE/POSITION: {trimmed}")));
     }
-    Ok((probe_factor, scale, position))
+    if !matches!(coupling.as_str(), "AC" | "DC" | "GND") {
+        return Err(TekError::Parse(format!("invalid COUPLING value {coupling:?}: {trimmed}")));
+    }
+    Ok((probe_factor, scale, position, coupling))
 }
 
 fn parse_scpi_number(bytes: &[u8], command: &str) -> Result<f64, TekError> {
@@ -363,7 +378,7 @@ fn acquire_on_session(
 
 /// Persistent connection to the Tektronix TBS1062.
 /// Keep this object alive during RUN to avoid reopening the USB device each cycle.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct ScopeSetup {
     pub timebase_s_div: f64,
     pub ch1_probe_factor: f64,
@@ -372,6 +387,8 @@ pub struct ScopeSetup {
     pub ch2_probe_factor: f64,
     pub ch2_volts_per_div: f64,
     pub ch2_position_div: f64,
+    pub ch1_coupling: String,
+    pub ch2_coupling: String,
     pub trigger: TriggerSetup,
 }
 
@@ -400,7 +417,7 @@ impl TekScope {
         // Query the complete channel response: on some TBS firmware the
         // PROBE? response includes the command header, while CHx? is parsed
         // consistently by parse_channel_settings().
-        let (actual, scale, position) = parse_channel_settings(&self.tmc.query(&format!("{name}?"))?)?;
+        let (actual, scale, position, coupling) = parse_channel_settings(&self.tmc.query(&format!("{name}?"))?)?;
         if (actual - probe_factor).abs() > 0.001 {
             return Err(TekError::Protocol(format!(
                 "{name}:PROBE was not applied: requested {probe_factor:.0}X, instrument reports {actual:.0}X"
@@ -412,11 +429,13 @@ impl TekScope {
                     setup.ch1_probe_factor = actual;
                     setup.ch1_volts_per_div = scale;
                     setup.ch1_position_div = position;
+                    setup.ch1_coupling = coupling;
                 }
                 Channel::Ch2 => {
                     setup.ch2_probe_factor = actual;
                     setup.ch2_volts_per_div = scale;
                     setup.ch2_position_div = position;
+                    setup.ch2_coupling = coupling;
                 }
             }
         }
@@ -568,9 +587,9 @@ impl TekScope {
             &self.tmc.query("HORIZONTAL:MAIN:SCALE?")?,
             "HORIZONTAL:MAIN:SCALE?",
         )?;
-        let (ch1_probe_factor, ch1_volts_per_div, ch1_position_div) =
+        let (ch1_probe_factor, ch1_volts_per_div, ch1_position_div, ch1_coupling) =
             parse_channel_settings(&self.tmc.query("CH1?")?)?;
-        let (ch2_probe_factor, ch2_volts_per_div, ch2_position_div) =
+        let (ch2_probe_factor, ch2_volts_per_div, ch2_position_div, ch2_coupling) =
             parse_channel_settings(&self.tmc.query("CH2?")?)?;
         let trigger = parse_trigger_setup(&mut self.tmc)?;
         let setup = ScopeSetup {
@@ -581,6 +600,8 @@ impl TekScope {
             ch2_probe_factor,
             ch2_volts_per_div,
             ch2_position_div,
+            ch1_coupling,
+            ch2_coupling,
             trigger,
         };
         self.setup_cache = Some(setup);
@@ -613,6 +634,8 @@ impl TekScope {
         setup.ch2_probe_factor = ch2_probe_factor;
         setup.ch2_volts_per_div = ch2_volts_per_div;
         setup.ch2_position_div = ch2_position_div;
+        setup.ch1_coupling = ch1_coupling;
+        setup.ch2_coupling = ch2_coupling;
         setup.trigger = trigger;
 
         // VOLTS/DIV and POSITION can both change WFMPre values (especially
@@ -625,12 +648,12 @@ impl TekScope {
             self.ch2_scale_cache = None;
         }
 
-        Ok(*setup)
+        Ok(setup.clone())
     }
 
     /// Return the most recently confirmed setup without issuing USBTMC queries.
     pub fn cached_setup(&self) -> Result<ScopeSetup, TekError> {
-        self.setup_cache.ok_or_else(|| {
+        self.setup_cache.clone().ok_or_else(|| {
             TekError::Protocol("setup cache is not initialized".into())
         })
     }
@@ -644,7 +667,7 @@ impl TekScope {
             if self.setup_cache.is_none() {
                 self.read_setup()?;
             }
-            let setup = self.setup_cache.expect("setup cache initialized");
+            let setup = self.setup_cache.clone().expect("setup cache initialized");
             let (ch1, ch1_scale) = acquire_on_session(
                 &mut self.tmc, Channel::Ch1, setup.timebase_s_div,
                 setup.ch1_volts_per_div, setup.ch1_position_div,
@@ -773,7 +796,7 @@ mod tests {
 
     #[test]
     fn parses_channel_scale_and_position_verbose() {
-        let (probe, scale, position) = parse_channel_settings(b"PROBE 10;CURRENTPROBE 10;SCALE 2.0E0;POSITION 1.5E0;COUPLING DC").unwrap();
+        let (probe, scale, position, _coupling) = parse_channel_settings(b"PROBE 10;CURRENTPROBE 10;SCALE 2.0E0;POSITION 1.5E0;COUPLING DC").unwrap();
         assert!((probe - 10.0).abs() < 1e-12);
         assert!((scale - 2.0).abs() < 1e-12);
         assert!((position - 1.5).abs() < 1e-12);
@@ -791,12 +814,13 @@ mod tests {
 
     #[test]
     fn parses_channel_query_compact_response() {
-        let (probe, scale, position) = parse_channel_settings(
+        let (probe, scale, position, coupling) = parse_channel_settings(
             b"1.0E1;1.0E1;5.0E0;2.0E0;DC;OFF;OFF;\"V\""
         ).unwrap();
         assert!((probe - 10.0).abs() < 1e-12);
         assert!((scale - 5.0).abs() < 1e-12);
         assert!((position - 2.0).abs() < 1e-12);
+        assert_eq!(coupling, "DC");
     }
 
     #[test]
