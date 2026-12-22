@@ -446,6 +446,29 @@ impl TekScope {
         Ok(())
     }
 
+    /// Set channel input coupling and verify the front-panel readback.
+    pub fn set_channel_coupling(&mut self, channel: Channel, coupling: &str) -> Result<(), TekError> {
+        let coupling = coupling.trim().to_ascii_uppercase();
+        if !["AC", "DC", "GND"].contains(&coupling.as_str()) {
+            return Err(TekError::Parse(format!("unsupported channel coupling: {coupling}")));
+        }
+        let name = channel.scpi_name();
+        self.tmc.send_scpi(&format!("{name}:COUPLING {coupling}"))?;
+        let (_, _, _, actual) = parse_channel_settings(&self.tmc.query(&format!("{name}?"))?)?;
+        if actual != coupling {
+            return Err(TekError::Protocol(format!(
+                "{name}:COUPLING was not applied: requested {coupling}, instrument reports {actual}"
+            )));
+        }
+        if let Some(setup) = self.setup_cache.as_mut() {
+            match channel {
+                Channel::Ch1 => setup.ch1_coupling = actual,
+                Channel::Ch2 => setup.ch2_coupling = actual,
+            }
+        }
+        Ok(())
+    }
+
     /// Set a channel's vertical scale and verify it by reading the instrument back.
     pub fn set_channel_scale(&mut self, channel: Channel, volts_per_division: f64) -> Result<(), TekError> {
         if !volts_per_division.is_finite() || volts_per_division <= 0.0 {
