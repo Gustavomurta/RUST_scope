@@ -804,12 +804,13 @@ mod tests {
 
     #[test]
     fn parses_channel_settings_verbose_colon_syntax() {
-        let (probe, scale, position) = parse_channel_settings(
+        let (probe, scale, position, coupling) = parse_channel_settings(
             b"PROBE: 100;CURRENTPROBE: 100;SCALE: 5.0E-1;POSITION: -1.0E0;COUPLING: DC"
         ).unwrap();
         assert!((probe - 100.0).abs() < 1e-12);
         assert!((scale - 0.5).abs() < 1e-12);
         assert!((position + 1.0).abs() < 1e-12);
+        assert_eq!(coupling, "DC");
     }
 
     #[test]
