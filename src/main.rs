@@ -1914,17 +1914,16 @@ struct WaveformMeasurements {
 }
 
 fn measure_waveform_full(samples: &[f32], sample_rate_hz: f32) -> WaveformMeasurements {
-    if samples.len() < 2 || !sample_rate_hz.is_finite() || sample_rate_hz <= 0.0 {
+    if samples.len() < 2 || !sample_rate_hz.is_finite() || sample_rate_hz <= 0.0
+        || samples.iter().any(|v| !v.is_finite()) {
         return WaveformMeasurements::default();
     }
+
     let min_v = samples.iter().copied().fold(f32::INFINITY, f32::min);
     let max_v = samples.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    if !min_v.is_finite() || !max_v.is_finite() || max_v < min_v {
-        return WaveformMeasurements::default();
-    }
+    let vpp = max_v - min_v;
     let mean = samples.iter().sum::<f32>() / samples.len() as f32;
     let rms = (samples.iter().map(|v| v * v).sum::<f32>() / samples.len() as f32).sqrt();
-    let vpp = max_v - min_v;
     if vpp <= f32::EPSILON {
         return WaveformMeasurements {
             vmax_v: Some(max_v), vmin_v: Some(min_v), mean_v: Some(mean),
@@ -1932,43 +1931,70 @@ fn measure_waveform_full(samples: &[f32], sample_rate_hz: f32) -> WaveformMeasur
         };
     }
 
-    let midpoint = (min_v + max_v) * 0.5;
+    let midpoint = min_v + vpp * 0.5;
     let low_10 = min_v + vpp * 0.1;
-    let high_10 = min_v + vpp * 0.9;
+    let high_90 = min_v + vpp * 0.9;
     let mut rising_mid = Vec::new();
+    let mut falling_mid = Vec::new();
     let mut rising_10 = Vec::new();
     let mut rising_90 = Vec::new();
     let mut falling_90 = Vec::new();
     let mut falling_10 = Vec::new();
-    let mut high_count = 0usize;
-    for &value in samples {
-        if value > midpoint { high_count += 1; }
-    }
+
     for i in 1..samples.len() {
         let a = samples[i - 1];
         let b = samples[i];
         let crossing = |level: f32| {
-            let fraction = if (b - a).abs() > f32::EPSILON { (level - a) / (b - a) } else { 0.0 };
-            (i as f32 - 1.0 + fraction.clamp(0.0, 1.0)) / sample_rate_hz
+            let fraction = ((level - a) / (b - a)).clamp(0.0, 1.0);
+            (i as f32 - 1.0 + fraction) / sample_rate_hz
         };
         if a <= midpoint && b > midpoint { rising_mid.push(crossing(midpoint)); }
+        if a >= midpoint && b < midpoint { falling_mid.push(crossing(midpoint)); }
         if a <= low_10 && b > low_10 { rising_10.push(crossing(low_10)); }
-        if a <= high_10 && b > high_10 { rising_90.push(crossing(high_10)); }
-        if a >= high_10 && b < high_10 { falling_90.push(crossing(high_10)); }
+        if a <= high_90 && b > high_90 { rising_90.push(crossing(high_90)); }
+        if a >= high_90 && b < high_90 { falling_90.push(crossing(high_90)); }
         if a >= low_10 && b < low_10 { falling_10.push(crossing(low_10)); }
     }
-    let period = if rising_mid.len() >= 2 {
-        let periods: Vec<f32> = rising_mid.windows(2).map(|w| w[1] - w[0]).filter(|p| *p > 0.0).collect();
-        if periods.is_empty() { None } else { Some(periods.iter().sum::<f32>() / periods.len() as f32) }
-    } else { None };
-    let rise = rising_10.first().zip(rising_90.first()).map(|(a,b)| (b-a).abs());
-    let fall = falling_90.first().zip(falling_10.first()).map(|(a,b)| (b-a).abs());
+
+    let periods: Vec<f32> = rising_mid.windows(2)
+        .map(|w| w[1] - w[0]).filter(|p| *p > 0.0).collect();
+    let period = if periods.is_empty() { None } else {
+        Some(periods.iter().sum::<f32>() / periods.len() as f32)
+    };
+
+    // Measure high time between each rising and following falling midpoint crossing.
+    let mut high_times = Vec::new();
+    let mut fall_index = 0;
+    for rise_time in &rising_mid {
+        while fall_index < falling_mid.len() && falling_mid[fall_index] <= *rise_time {
+            fall_index += 1;
+        }
+        if let Some(fall_time) = falling_mid.get(fall_index) {
+            high_times.push(*fall_time - *rise_time);
+            fall_index += 1;
+        }
+    }
+    let duty_percent = period.and_then(|p| {
+        if high_times.is_empty() { None } else {
+            Some((high_times.iter().sum::<f32>() / high_times.len() as f32) * 100.0 / p)
+        }
+    });
+
+    let mean_of = |values: &[f32]| -> Option<f32> {
+        if values.is_empty() { None } else {
+            Some(values.iter().sum::<f32>() / values.len() as f32)
+        }
+    };
+    let rise_times: Vec<f32> = rising_10.iter().zip(rising_90.iter())
+        .map(|(a, b)| b - a).filter(|v| *v >= 0.0).collect();
+    let fall_times: Vec<f32> = falling_90.iter().zip(falling_10.iter())
+        .map(|(a, b)| b - a).filter(|v| *v >= 0.0).collect();
+
     WaveformMeasurements {
         frequency_hz: period.map(|p| 1.0 / p),
         vpp: Some(vpp), vmax_v: Some(max_v), vmin_v: Some(min_v),
         mean_v: Some(mean), rms_v: Some(rms), period_s: period,
-        duty_percent: Some(high_count as f32 * 100.0 / samples.len() as f32),
-        rise_time_s: rise, fall_time_s: fall,
+        duty_percent, rise_time_s: mean_of(&rise_times), fall_time_s: mean_of(&fall_times),
     }
 }
 
@@ -2516,4 +2542,34 @@ fn load_capture_csv() -> Result<Option<LoadedCapture>, Box<dyn std::error::Error
         ch1_probe_factor: probe1, ch2_probe_factor: probe2,
         ch1_offset_v: offset1, ch2_offset_v: offset2,
     }))
+}
+
+
+#[cfg(test)]
+mod automatic_measurement_tests {
+    use super::*;
+
+    fn square_wave(sample_rate: f32, frequency: f32, amplitude: f32, duty: f32, count: usize) -> Vec<f32> {
+        (0..count).map(|i| {
+            let phase = (i as f32 / sample_rate * frequency).fract();
+            if phase < duty { amplitude } else { -amplitude }
+        }).collect()
+    }
+
+    #[test]
+    fn measures_square_wave_frequency_rms_and_duty() {
+        let rate = 100_000.0;
+        let samples = square_wave(rate, 1_000.0, 2.0, 0.25, 20_000);
+        let m = measure_waveform_full(&samples, rate);
+        assert!((m.frequency_hz.unwrap() - 1_000.0).abs() < 2.0);
+        assert!((m.rms_v.unwrap() - 2.0).abs() < 0.02);
+        assert!((m.duty_percent.unwrap() - 25.0).abs() < 1.0);
+        assert!((m.vpp.unwrap() - 4.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn rejects_invalid_samples_and_sample_rate() {
+        assert!(measure_waveform_full(&[1.0, 2.0], 0.0).frequency_hz.is_none());
+        assert!(measure_waveform_full(&[1.0, f32::NAN], 1_000.0).vpp.is_none());
+    }
 }
