@@ -754,137 +754,14 @@ impl eframe::App for OscilloscopeApp {
                         }
                     });
                     columns[1].vertical(|ui| {
+                        ui.set_min_width(ui.available_width());
                         if self.tek_mode {
-                            let coupling_options = ["AC", "DC", "GND"];
-                            let mut selected = self.ch1_coupling.clone();
-                            egui::ComboBox::from_id_salt("tek_ch1_coupling")
-                                .selected_text(format!("Coupling: {}", selected))
-                                .show_ui(ui, |ui| {
-                                    for value in coupling_options { ui.selectable_value(&mut selected, value.to_string(), value); }
-                                });
-                            if selected != self.ch1_coupling {
-                                if let Some(control) = &self.tek_control_tx {
-                                    if control.send(TekControlCommand::ChannelCoupling(acquisition::tek_scope::Channel::Ch1, selected.clone())).is_ok() {
-                                        self.ch1_coupling = selected;
-                                        self.acquisition_status = "Sending CH1 COUPLING to TBS1062; waiting for readback...".into();
-                                    } else { self.acquisition_status = "CH1 COUPLING command queue is unavailable.".into(); }
-                                } else { self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into(); }
-                            }
-                            let mut bw_limit = self.ch1_bandwidth_limit;
-                            if ui.checkbox(&mut bw_limit, "BW Limit 20 MHz").changed() {
-                                if let Some(control) = &self.tek_control_tx {
-                                    if control.send(TekControlCommand::ChannelBandwidthLimit(acquisition::tek_scope::Channel::Ch1, bw_limit)).is_ok() {
-                                        self.ch1_bandwidth_limit = bw_limit;
-                                        self.acquisition_status = "Sending CH1 20 MHz bandwidth limit to TBS1062; waiting for readback...".into();
-                                    } else { self.acquisition_status = "CH1 BANDWIDTH command queue is unavailable.".into(); }
-                                } else { self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into(); }
-                            }
-                            let mut probe_index = probe_options.iter().enumerate()
-                                .min_by(|(_, a), (_, b)| (**a - self.ch1_probe_factor).abs().total_cmp(&(**b - self.ch1_probe_factor).abs()))
-                                .map(|(index, _)| index).unwrap_or(0);
-                            egui::ComboBox::from_id_salt("ch1_probe_attenuation")
-                                .selected_text(format!("Probe: {:.0}X", self.ch1_probe_factor))
-                                .show_ui(ui, |ui| {
-                                    for (index, value) in probe_options.iter().enumerate() {
-                                        ui.selectable_value(&mut probe_index, index, format!("{value:.0}X"));
-                                    }
-                                });
-                            let selected_probe = probe_options[probe_index];
-                            if (selected_probe - self.ch1_probe_factor).abs() > 0.01 {
-                                self.ch1_probe_factor = selected_probe;
-                                if let Some(control) = &self.tek_control_tx {
-                                    if control.send(TekControlCommand::ChannelProbe(acquisition::tek_scope::Channel::Ch1, selected_probe as f64)).is_ok() {
-                                        self.acquisition_status = "Sending CH1 probe attenuation to TBS1062; waiting for readback...".into();
-                                    } else { self.acquisition_status = "CH1 PROBE command queue is unavailable.".into(); }
-                                } else { self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into(); }
-                            }
-                        }
-                    });
-                });
-
-                ui.add_space(12.0);
-                // CH2 uses the same two-column arrangement, with independent settings.
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.ch2_enabled, "");
-                    ui.colored_label(CH2_COLOR, "CH2");
-                });
-                ui.columns(2, |columns| {
-                    columns[0].vertical(|ui| {
-                        if self.tek_mode {
-                            let mut scale_index = VERTICAL_SCALE_OPTIONS.iter().enumerate()
-                                .min_by(|(_, a), (_, b)| (*a - self.ch2_volts_div).abs().total_cmp(&(*b - self.ch2_volts_div).abs()))
-                                .map(|(i, _)| i).unwrap_or(7);
-                            egui::ComboBox::from_id_salt("tek_ch2_scale")
-                                .selected_text(format!("{}/div", format_voltage_div(self.ch2_volts_div)))
-                                .show_ui(ui, |ui| {
-                                    for (index, value) in VERTICAL_SCALE_OPTIONS.iter().enumerate() {
-                                        ui.selectable_value(&mut scale_index, index, format!("{}/div", format_voltage_div(*value)));
-                                    }
-                                });
-                            if (VERTICAL_SCALE_OPTIONS[scale_index] - self.ch2_volts_div).abs() > 0.000001 {
-                                self.ch2_volts_div = VERTICAL_SCALE_OPTIONS[scale_index];
-                                if let Some(control) = &self.tek_control_tx {
-                                    if control.send(TekControlCommand::ChannelScale(acquisition::tek_scope::Channel::Ch2, self.ch2_volts_div as f64)).is_err() {
-                                        self.acquisition_status = "CH2 VOLTS/DIV command queue is unavailable; press RUN to reconnect.".into();
-                                    } else {
-                                        self.acquisition_status = "Sending CH2 VOLTS/DIV to TBS1062; waiting for readback...".into();
-                                    }
-                                } else { self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into(); }
-                            }
-                            let mut position = if self.ch2_volts_div > 0.0 { self.ch2_offset_v / self.ch2_volts_div } else { 0.0 };
-                            if ui.add(egui::Slider::new(&mut position, -4.0..=4.0).text("Position (div)")).changed() {
-                                if let Some(control) = &self.tek_control_tx {
-                                    if control.send(TekControlCommand::ChannelPosition(acquisition::tek_scope::Channel::Ch2, position as f64)).is_ok() {
-                                        self.acquisition_status = "CH2 POSITION sent; waiting for TBS1062 readback...".into();
-                                    } else { self.acquisition_status = "CH2 POSITION command queue is unavailable.".into(); }
-                                } else { self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into(); }
-                            }
-                        } else {
-                            ui.add(egui::Slider::new(&mut self.ch2_volts_div, 0.1..=10.0).logarithmic(true).text("V/div"));
-                            ui.add(egui::Slider::new(&mut self.ch2_offset_v, -10.0..=10.0).text("Position (V)"));
-                        }
-                        if self.tek_mode {
-                            let mut invert = self.ch2_invert;
-                            if ui.checkbox(&mut invert, "INVERT").changed() {
-                                if let Some(control) = &self.tek_control_tx {
-                                    if control.send(TekControlCommand::ChannelInvert(acquisition::tek_scope::Channel::Ch2, invert)).is_ok() {
-                                        self.ch2_invert = invert;
-                                        self.acquisition_status = "Sending CH2 INVERT to TBS1062; waiting for readback...".into();
-                                    } else { self.acquisition_status = "CH2 INVERT command queue is unavailable.".into(); }
-                                } else { self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into(); }
-                            }
-                        }
-                    });
-                    columns[1].vertical(|ui| {
-                        if self.tek_mode {
-                            let coupling_options = ["AC", "DC", "GND"];
-                            let mut selected = self.ch2_coupling.clone();
-                            egui::ComboBox::from_id_salt("tek_ch2_coupling")
-                                .selected_text(format!("Coupling: {}", selected))
-                                .show_ui(ui, |ui| {
-                                    for value in coupling_options { ui.selectable_value(&mut selected, value.to_string(), value); }
-                                });
-                            if selected != self.ch2_coupling {
-                                if let Some(control) = &self.tek_control_tx {
-                                    if control.send(TekControlCommand::ChannelCoupling(acquisition::tek_scope::Channel::Ch2, selected.clone())).is_ok() {
-                                        self.ch2_coupling = selected;
-                                        self.acquisition_status = "Sending CH2 COUPLING to TBS1062; waiting for readback...".into();
-                                    } else { self.acquisition_status = "CH2 COUPLING command queue is unavailable.".into(); }
-                                } else { self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into(); }
-                            }
-                            let mut bw_limit = self.ch2_bandwidth_limit;
-                            if ui.checkbox(&mut bw_limit, "BW Limit 20 MHz").changed() {
-                                if let Some(control) = &self.tek_control_tx {
-                                    if control.send(TekControlCommand::ChannelBandwidthLimit(acquisition::tek_scope::Channel::Ch2, bw_limit)).is_ok() {
-                                        self.ch2_bandwidth_limit = bw_limit;
-                                        self.acquisition_status = "Sending CH2 20 MHz bandwidth limit to TBS1062; waiting for readback...".into();
-                                    } else { self.acquisition_status = "CH2 BANDWIDTH command queue is unavailable.".into(); }
-                                } else { self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into(); }
-                            }
+                            // Keep controls on separate rows and use the available column width.
                             let mut probe_index = probe_options.iter().enumerate()
                                 .min_by(|(_, a), (_, b)| (**a - self.ch2_probe_factor).abs().total_cmp(&(**b - self.ch2_probe_factor).abs()))
                                 .map(|(index, _)| index).unwrap_or(0);
                             egui::ComboBox::from_id_salt("ch2_probe_attenuation")
+                                .width(ui.available_width())
                                 .selected_text(format!("Probe: {:.0}X", self.ch2_probe_factor))
                                 .show_ui(ui, |ui| {
                                     for (index, value) in probe_options.iter().enumerate() {
@@ -895,13 +772,41 @@ impl eframe::App for OscilloscopeApp {
                             if (selected_probe - self.ch2_probe_factor).abs() > 0.01 {
                                 self.ch2_probe_factor = selected_probe;
                                 if let Some(control) = &self.tek_control_tx {
-                                    if control.send(TekControlCommand::ChannelProbe(acquisition::tek_scope::Channel::Ch2, selected_probe as f64)).is_ok() {
+                                    if control.send(TekControlCommand::ChannelProbe(acquisition::tek_scope::Channel::CH2, selected_probe as f64)).is_ok() {
                                         self.acquisition_status = "Sending CH2 probe attenuation to TBS1062; waiting for readback...".into();
                                     } else { self.acquisition_status = "CH2 PROBE command queue is unavailable.".into(); }
                                 } else { self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into(); }
                             }
+
+                            let coupling_options = ["AC", "DC", "GND"];
+                            let mut selected = self.ch2_coupling.clone();
+                            egui::ComboBox::from_id_salt("tek_ch2_coupling")
+                                .width(ui.available_width())
+                                .selected_text(format!("Coupling: {}", selected))
+                                .show_ui(ui, |ui| {
+                                    for value in coupling_options { ui.selectable_value(&mut selected, value.to_string(), value); }
+                                });
+                            if selected != self.ch2_coupling {
+                                if let Some(control) = &self.tek_control_tx {
+                                    if control.send(TekControlCommand::ChannelCoupling(acquisition::tek_scope::Channel::CH2, selected.clone())).is_ok() {
+                                        self.ch2_coupling = selected;
+                                        self.acquisition_status = "Sending CH2 COUPLING to TBS1062; waiting for readback...".into();
+                                    } else { self.acquisition_status = "CH2 COUPLING command queue is unavailable.".into(); }
+                                } else { self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into(); }
+                            }
+
+                            let mut bw_limit = self.ch2_bandwidth_limit;
+                            if ui.checkbox(&mut bw_limit, "BW Limit 20 MHz").changed() {
+                                if let Some(control) = &self.tek_control_tx {
+                                    if control.send(TekControlCommand::ChannelBandwidthLimit(acquisition::tek_scope::Channel::CH2, bw_limit)).is_ok() {
+                                        self.ch2_bandwidth_limit = bw_limit;
+                                        self.acquisition_status = "Sending CH2 20 MHz bandwidth limit to TBS1062; waiting for readback...".into();
+                                    } else { self.acquisition_status = "CH2 BANDWIDTH command queue is unavailable.".into(); }
+                                } else { self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into(); }
+                            }
                         }
                     });
+
                 });
                 if !self.tek_mode {
                     ui.add_space(16.0);
