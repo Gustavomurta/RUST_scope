@@ -711,6 +711,8 @@ impl TekScope {
             parse_channel_settings(&self.tmc.query("CH2?")?)?;
         let ch1_bandwidth_limit = parse_bandwidth_limit(&self.tmc.query("CH1:BANDWIDTH?")?, "CH1:BANDWIDTH?")?;
         let ch2_bandwidth_limit = parse_bandwidth_limit(&self.tmc.query("CH2:BANDWIDTH?")?, "CH2:BANDWIDTH?")?;
+        let ch1_invert = parse_bandwidth_limit(&self.tmc.query("CH1:INVERT?")?, "CH1:INVERT?")?;
+        let ch2_invert = parse_bandwidth_limit(&self.tmc.query("CH2:INVERT?")?, "CH2:INVERT?")?;
         let trigger = parse_trigger_setup(&mut self.tmc)?;
 
         let setup = self.setup_cache.as_mut().ok_or_else(|| {
