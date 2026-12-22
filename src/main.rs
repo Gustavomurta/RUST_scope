@@ -63,7 +63,7 @@ enum TriggerMode {
     Manual,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum TekControlCommand {
     Timebase(f64),
     ChannelScale(acquisition::tek_scope::Channel, f64),
