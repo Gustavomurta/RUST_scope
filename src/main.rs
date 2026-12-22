@@ -655,8 +655,8 @@ impl eframe::App for OscilloscopeApp {
 
         egui::SidePanel::right("controls")
             .resizable(true)
-            .default_width(390.0)
-            .width_range(350.0..=520.0)
+            .default_width(330.0)
+            .width_range(300.0..=400.0)
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.heading("ACQUISITION SOURCE");
