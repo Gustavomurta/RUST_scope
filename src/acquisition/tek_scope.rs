@@ -379,6 +379,15 @@ fn acquire_on_session(
 /// Persistent connection to the Tektronix TBS1062.
 /// Keep this object alive during RUN to avoid reopening the USB device each cycle.
 #[derive(Debug, Clone)]
+fn parse_bandwidth_limit(bytes: &[u8], command: &str) -> Result<bool, TekError> {
+    let text = String::from_utf8_lossy(bytes);
+    match text.trim().trim_matches('"').to_ascii_uppercase().as_str() {
+        "ON" | "1" => Ok(true),
+        "OFF" | "0" => Ok(false),
+        other => Err(TekError::Parse(format!("{command} returned unsupported value: {other}"))),
+    }
+}
+
 pub struct ScopeSetup {
     pub timebase_s_div: f64,
     pub ch1_probe_factor: f64,
@@ -389,6 +398,8 @@ pub struct ScopeSetup {
     pub ch2_position_div: f64,
     pub ch1_coupling: String,
     pub ch2_coupling: String,
+    pub ch1_bandwidth_limit: bool,
+    pub ch2_bandwidth_limit: bool,
     pub trigger: TriggerSetup,
 }
 
@@ -464,6 +475,30 @@ impl TekScope {
             match channel {
                 Channel::Ch1 => setup.ch1_coupling = actual,
                 Channel::Ch2 => setup.ch2_coupling = actual,
+            }
+        }
+        Ok(())
+    }
+
+    /// Set the per-channel 20 MHz bandwidth limit and verify readback.
+    pub fn set_channel_bandwidth_limit(&mut self, channel: Channel, enabled: bool) -> Result<(), TekError> {
+        let name = channel.scpi_name();
+        let requested = if enabled { "ON" } else { "OFF" };
+        self.tmc.send_scpi(&format!("{name}:BANDWIDTH {requested}"))?;
+        let actual = parse_bandwidth_limit(
+            &self.tmc.query(&format!("{name}:BANDWIDTH?"))?,
+            &format!("{name}:BANDWIDTH?"),
+        )?;
+        if actual != enabled {
+            return Err(TekError::Protocol(format!(
+                "{name}:BANDWIDTH was not applied: requested {requested}, instrument reports {}",
+                if actual { "ON" } else { "OFF" }
+            )));
+        }
+        if let Some(setup) = self.setup_cache.as_mut() {
+            match channel {
+                Channel::Ch1 => setup.ch1_bandwidth_limit = actual,
+                Channel::Ch2 => setup.ch2_bandwidth_limit = actual,
             }
         }
         Ok(())
@@ -614,6 +649,8 @@ impl TekScope {
             parse_channel_settings(&self.tmc.query("CH1?")?)?;
         let (ch2_probe_factor, ch2_volts_per_div, ch2_position_div, ch2_coupling) =
             parse_channel_settings(&self.tmc.query("CH2?")?)?;
+        let ch1_bandwidth_limit = parse_bandwidth_limit(&self.tmc.query("CH1:BANDWIDTH?")?, "CH1:BANDWIDTH?")?;
+        let ch2_bandwidth_limit = parse_bandwidth_limit(&self.tmc.query("CH2:BANDWIDTH?")?, "CH2:BANDWIDTH?")?;
         let trigger = parse_trigger_setup(&mut self.tmc)?;
         let setup = ScopeSetup {
             timebase_s_div,
@@ -625,6 +662,8 @@ impl TekScope {
             ch2_position_div,
             ch1_coupling,
             ch2_coupling,
+            ch1_bandwidth_limit,
+            ch2_bandwidth_limit,
             trigger,
         };
         self.setup_cache = Some(setup.clone());
@@ -640,6 +679,8 @@ impl TekScope {
             parse_channel_settings(&self.tmc.query("CH1?")?)?;
         let (ch2_probe_factor, ch2_volts_per_div, ch2_position_div, ch2_coupling) =
             parse_channel_settings(&self.tmc.query("CH2?")?)?;
+        let ch1_bandwidth_limit = parse_bandwidth_limit(&self.tmc.query("CH1:BANDWIDTH?")?, "CH1:BANDWIDTH?")?;
+        let ch2_bandwidth_limit = parse_bandwidth_limit(&self.tmc.query("CH2:BANDWIDTH?")?, "CH2:BANDWIDTH?")?;
         let trigger = parse_trigger_setup(&mut self.tmc)?;
 
         let setup = self.setup_cache.as_mut().ok_or_else(|| {
@@ -659,6 +700,8 @@ impl TekScope {
         setup.ch2_position_div = ch2_position_div;
         setup.ch1_coupling = ch1_coupling;
         setup.ch2_coupling = ch2_coupling;
+        setup.ch1_bandwidth_limit = ch1_bandwidth_limit;
+        setup.ch2_bandwidth_limit = ch2_bandwidth_limit;
         setup.trigger = trigger;
 
         // VOLTS/DIV and POSITION can both change WFMPre values (especially
