@@ -2933,6 +2933,49 @@ mod automatic_measurement_tests {
     }
 
     #[test]
+    fn measures_sine_wave_against_theoretical_values() {
+        let rate = 100_000.0;
+        let frequency = 1_000.0;
+        let amplitude = 2.0;
+        let samples: Vec<f32> = (0..20_000)
+            .map(|i| {
+                let phase = std::f32::consts::TAU * frequency * i as f32 / rate;
+                amplitude * phase.sin()
+            })
+            .collect();
+
+        let m = measure_waveform_full(&samples, rate);
+        assert!((m.frequency_hz.unwrap() - frequency).abs() < 1.0);
+        assert!((m.vpp.unwrap() - 2.0 * amplitude).abs() < 0.01);
+        assert!((m.rms_v.unwrap() - amplitude / 2.0_f32.sqrt()).abs() < 0.01);
+        assert!(m.duty_percent.unwrap() > 49.0 && m.duty_percent.unwrap() < 51.0);
+    }
+
+    #[test]
+    fn measures_triangle_wave_against_theoretical_values() {
+        let rate = 100_000.0;
+        let frequency = 1_000.0;
+        let amplitude = 2.0;
+        let samples: Vec<f32> = (0..20_000)
+            .map(|i| {
+                let phase = (i as f32 * frequency / rate).fract();
+                let triangle = if phase < 0.5 {
+                    -1.0 + 4.0 * phase
+                } else {
+                    3.0 - 4.0 * phase
+                };
+                amplitude * triangle
+            })
+            .collect();
+
+        let m = measure_waveform_full(&samples, rate);
+        assert!((m.frequency_hz.unwrap() - frequency).abs() < 1.0);
+        assert!((m.vpp.unwrap() - 2.0 * amplitude).abs() < 0.01);
+        assert!((m.rms_v.unwrap() - amplitude / 3.0_f32.sqrt()).abs() < 0.01);
+        assert!(m.duty_percent.unwrap() > 49.0 && m.duty_percent.unwrap() < 51.0);
+    }
+
+    #[test]
     fn rejects_invalid_samples_and_sample_rate() {
         assert!(
             measure_waveform_full(&[1.0, 2.0], 0.0)
