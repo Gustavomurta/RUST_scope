@@ -117,7 +117,6 @@ struct OscilloscopeApp {
     ch2_samples: Vec<f32>,
     // Center of the displayed time window, in seconds within the record.
     view_center_s: f32,
-    show_measurements: bool,
     timebase_ms_div: f32,
     trigger_source: TriggerSource,
     trigger_slope: TriggerSlope,
@@ -194,7 +193,6 @@ impl Default for OscilloscopeApp {
             ch1_samples: Vec::new(),
             ch2_samples: Vec::new(),
             view_center_s: CAPTURE_DURATION_S * 0.5,
-            show_measurements: true,
             trigger_source: TriggerSource::Ch1,
             trigger_slope: TriggerSlope::Rising,
             trigger_mode: TriggerMode::Auto,
@@ -1133,11 +1131,6 @@ impl eframe::App for OscilloscopeApp {
                     ui.weak("Drag bars C and D vertically.");
                 }
 
-                ui.add_space(16.0);
-                ui.heading("DISPLAY");
-                ui.separator();
-                ui.checkbox(&mut self.show_measurements, "Show measurements");
-
                 ui.add_space(12.0);
                 ui.heading("CAPTURE FILE");
                 ui.separator();
@@ -1199,24 +1192,20 @@ impl eframe::App for OscilloscopeApp {
                 ui.horizontal(|ui| {
                     ui.heading("MEASUREMENTS");
                     ui.separator();
-                    if self.show_measurements {
-                        if self.tek_mode {
-                            let (ch1_freq, ch1_vpp) = measure_waveform(&self.ch1_samples, self.ch1_sample_rate_hz);
-                            let (ch2_freq, ch2_vpp) = measure_waveform(&self.ch2_samples, self.ch2_sample_rate_hz);
-                            metric(ui, "CH1 FREQ", ch1_freq.map(|v| format!("{:.3} kHz", v / 1000.0)).unwrap_or_else(|| "--".into()));
-                            metric(ui, "CH1 Vpp", ch1_vpp.map(|v| format!("{:.3} V", v)).unwrap_or_else(|| "--".into()));
-                            metric(ui, "CH2 FREQ", ch2_freq.map(|v| format!("{:.3} kHz", v / 1000.0)).unwrap_or_else(|| "--".into()));
-                            metric(ui, "CH2 Vpp", ch2_vpp.map(|v| format!("{:.3} V", v)).unwrap_or_else(|| "--".into()));
-                        } else {
-                            let ch1_vpp = 2.0 * self.ch1_amplitude_v;
-                            let ch2_vpp = 2.0 * self.ch2_amplitude_v;
-                            metric(ui, "CH1 FREQ", format!("{:.3} kHz", self.ch1_frequency_hz / 1000.0));
-                            metric(ui, "CH1 Vpp", format!("{:.2} V", ch1_vpp));
-                            metric(ui, "CH2 FREQ", format!("{:.3} kHz", self.ch2_frequency_hz / 1000.0));
-                            metric(ui, "CH2 Vpp", format!("{:.2} V", ch2_vpp));
-                        }
+                    if self.tek_mode {
+                        let (ch1_freq, ch1_vpp) = measure_waveform(&self.ch1_samples, self.ch1_sample_rate_hz);
+                        let (ch2_freq, ch2_vpp) = measure_waveform(&self.ch2_samples, self.ch2_sample_rate_hz);
+                        metric(ui, "CH1 FREQ", ch1_freq.map(|v| format!("{:.3} kHz", v / 1000.0)).unwrap_or_else(|| "--".into()));
+                        metric(ui, "CH1 Vpp", ch1_vpp.map(|v| format!("{:.3} V", v)).unwrap_or_else(|| "--".into()));
+                        metric(ui, "CH2 FREQ", ch2_freq.map(|v| format!("{:.3} kHz", v / 1000.0)).unwrap_or_else(|| "--".into()));
+                        metric(ui, "CH2 Vpp", ch2_vpp.map(|v| format!("{:.3} V", v)).unwrap_or_else(|| "--".into()));
                     } else {
-                        ui.weak("Measurements hidden");
+                        let ch1_vpp = 2.0 * self.ch1_amplitude_v;
+                        let ch2_vpp = 2.0 * self.ch2_amplitude_v;
+                        metric(ui, "CH1 FREQ", format!("{:.3} kHz", self.ch1_frequency_hz / 1000.0));
+                        metric(ui, "CH1 Vpp", format!("{:.2} V", ch1_vpp));
+                        metric(ui, "CH2 FREQ", format!("{:.3} kHz", self.ch2_frequency_hz / 1000.0));
+                        metric(ui, "CH2 Vpp", format!("{:.2} V", ch2_vpp));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.weak(
