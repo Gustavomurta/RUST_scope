@@ -604,7 +604,7 @@ impl TekScope {
             ch2_coupling,
             trigger,
         };
-        self.setup_cache = Some(setup);
+        self.setup_cache = Some(setup.clone());
         self.ch1_scale_cache = None;
         self.ch2_scale_cache = None;
         Ok(setup)
@@ -613,9 +613,9 @@ impl TekScope {
     /// Poll the complete vertical front-panel setup for both channels.
     /// This keeps each displayed Y axis synchronized with external scope changes.
     pub fn read_front_panel_setup(&mut self) -> Result<ScopeSetup, TekError> {
-        let (ch1_probe_factor, ch1_volts_per_div, ch1_position_div) =
+        let (ch1_probe_factor, ch1_volts_per_div, ch1_position_div, ch1_coupling) =
             parse_channel_settings(&self.tmc.query("CH1?")?)?;
-        let (ch2_probe_factor, ch2_volts_per_div, ch2_position_div) =
+        let (ch2_probe_factor, ch2_volts_per_div, ch2_position_div, ch2_coupling) =
             parse_channel_settings(&self.tmc.query("CH2?")?)?;
         let trigger = parse_trigger_setup(&mut self.tmc)?;
 
@@ -700,7 +700,7 @@ impl TekScope {
         if self.setup_cache.is_none() {
             self.read_setup()?;
         }
-        let setup = self.setup_cache.expect("setup cache initialized");
+        let setup = self.setup_cache.clone().expect("setup cache initialized");
         let (volts_per_div, position_div, cached_scale) = match channel {
             Channel::Ch1 => (setup.ch1_volts_per_div, setup.ch1_position_div, self.ch1_scale_cache.clone()),
             Channel::Ch2 => (setup.ch2_volts_per_div, setup.ch2_position_div, self.ch2_scale_cache.clone()),
