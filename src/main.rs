@@ -688,6 +688,7 @@ impl eframe::App for OscilloscopeApp {
                     ui.colored_label(CH1_COLOR, "CH1");
                 });
                 let probe_options = [1.0_f32, 10.0, 100.0];
+                ui.horizontal(|ui| {
                 let mut ch1_probe_index = probe_options.iter().enumerate()
                     .min_by(|(_, a), (_, b)| (**a - self.ch1_probe_factor).abs().total_cmp(&(**b - self.ch1_probe_factor).abs()))
                     .map(|(index, _)| index).unwrap_or(0);
@@ -749,6 +750,8 @@ impl eframe::App for OscilloscopeApp {
                         }
                     }
                 }
+                });
+                ui.horizontal(|ui| {
                 if self.tek_mode {
                     let mut scale_index = VERTICAL_SCALE_OPTIONS.iter().enumerate()
                         .min_by(|(_, a), (_, b)| (*a - self.ch1_volts_div).abs().total_cmp(&(*b - self.ch1_volts_div).abs()))
@@ -789,11 +792,13 @@ impl eframe::App for OscilloscopeApp {
                     ui.add(egui::Slider::new(&mut self.ch1_offset_v, -10.0..=10.0).text("Position (V)"));
                 }
 
+                });
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.ch2_enabled, "");
                     ui.colored_label(CH2_COLOR, "CH2");
                 });
+                ui.horizontal(|ui| {
                 let mut ch2_probe_index = probe_options.iter().enumerate()
                     .min_by(|(_, a), (_, b)| (**a - self.ch2_probe_factor).abs().total_cmp(&(**b - self.ch2_probe_factor).abs()))
                     .map(|(index, _)| index).unwrap_or(0);
@@ -855,6 +860,10 @@ impl eframe::App for OscilloscopeApp {
                         }
                     }
                 }
+                });
+                ui.horizontal(|ui| {
+                });
+                ui.horizontal(|ui| {
                 if self.tek_mode {
                     let mut scale_index = VERTICAL_SCALE_OPTIONS.iter().enumerate()
                         .min_by(|(_, a), (_, b)| (*a - self.ch2_volts_div).abs().total_cmp(&(*b - self.ch2_volts_div).abs()))
@@ -896,6 +905,7 @@ impl eframe::App for OscilloscopeApp {
                 }
                 
 
+                });
                 if !self.tek_mode {
                     ui.add_space(16.0);
                     ui.heading("SIMULATION");
