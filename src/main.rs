@@ -772,7 +772,7 @@ impl eframe::App for OscilloscopeApp {
                             if (selected_probe - self.ch2_probe_factor).abs() > 0.01 {
                                 self.ch2_probe_factor = selected_probe;
                                 if let Some(control) = &self.tek_control_tx {
-                                    if control.send(TekControlCommand::ChannelProbe(acquisition::tek_scope::Channel::CH2, selected_probe as f64)).is_ok() {
+                                    if control.send(TekControlCommand::ChannelProbe(acquisition::tek_scope::Channel::Ch2, selected_probe as f64)).is_ok() {
                                         self.acquisition_status = "Sending CH2 probe attenuation to TBS1062; waiting for readback...".into();
                                     } else { self.acquisition_status = "CH2 PROBE command queue is unavailable.".into(); }
                                 } else { self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into(); }
@@ -788,7 +788,7 @@ impl eframe::App for OscilloscopeApp {
                                 });
                             if selected != self.ch2_coupling {
                                 if let Some(control) = &self.tek_control_tx {
-                                    if control.send(TekControlCommand::ChannelCoupling(acquisition::tek_scope::Channel::CH2, selected.clone())).is_ok() {
+                                    if control.send(TekControlCommand::ChannelCoupling(acquisition::tek_scope::Channel::Ch2, selected.clone())).is_ok() {
                                         self.ch2_coupling = selected;
                                         self.acquisition_status = "Sending CH2 COUPLING to TBS1062; waiting for readback...".into();
                                     } else { self.acquisition_status = "CH2 COUPLING command queue is unavailable.".into(); }
@@ -798,7 +798,7 @@ impl eframe::App for OscilloscopeApp {
                             let mut bw_limit = self.ch2_bandwidth_limit;
                             if ui.checkbox(&mut bw_limit, "BW Limit 20 MHz").changed() {
                                 if let Some(control) = &self.tek_control_tx {
-                                    if control.send(TekControlCommand::ChannelBandwidthLimit(acquisition::tek_scope::Channel::CH2, bw_limit)).is_ok() {
+                                    if control.send(TekControlCommand::ChannelBandwidthLimit(acquisition::tek_scope::Channel::Ch2, bw_limit)).is_ok() {
                                         self.ch2_bandwidth_limit = bw_limit;
                                         self.acquisition_status = "Sending CH2 20 MHz bandwidth limit to TBS1062; waiting for readback...".into();
                                     } else { self.acquisition_status = "CH2 BANDWIDTH command queue is unavailable.".into(); }
