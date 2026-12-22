@@ -862,8 +862,6 @@ impl eframe::App for OscilloscopeApp {
                 }
                 });
                 ui.horizontal(|ui| {
-                });
-                ui.horizontal(|ui| {
                 if self.tek_mode {
                     let mut scale_index = VERTICAL_SCALE_OPTIONS.iter().enumerate()
                         .min_by(|(_, a), (_, b)| (*a - self.ch2_volts_div).abs().total_cmp(&(*b - self.ch2_volts_div).abs()))
