@@ -141,6 +141,7 @@ struct OscilloscopeApp {
     cursor_d_v: f32,
     drag_cursor: Option<u8>,
     dark_mode: bool,
+    show_auto_measurements: bool,
     tek_mode: bool,
     tek_autostart_pending: bool,
     tek_channel: acquisition::tek_scope::Channel,
@@ -209,6 +210,7 @@ impl Default for OscilloscopeApp {
             cursor_d_v: -1.0,
             drag_cursor: None,
             dark_mode: false,
+            show_auto_measurements: false,
             tek_mode: false,
             tek_autostart_pending: false,
             tek_channel: acquisition::tek_scope::Channel::Ch1,
@@ -687,7 +689,25 @@ impl eframe::App for OscilloscopeApp {
                         }
                     }
                 }
-                ui.add_space(12.0);
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.show_auto_measurements, false, "CHANNELS");
+                    ui.selectable_value(&mut self.show_auto_measurements, true, "MEASUREMENTS");
+                });
+                ui.separator();
+
+                if self.show_auto_measurements {
+                    ui.heading("AUTOMATIC MEASUREMENTS");
+                    ui.weak("Calculated from the currently displayed acquisition.");
+                    ui.add_space(6.0);
+                    let ch1 = measure_waveform_full(&self.ch1_samples, self.ch1_sample_rate_hz);
+                    let ch2 = measure_waveform_full(&self.ch2_samples, self.ch2_sample_rate_hz);
+                    ui.columns(2, |columns| {
+                        draw_channel_measurements(&mut columns[0], "CH1", CH1_COLOR, ch1);
+                        draw_channel_measurements(&mut columns[1], "CH2", CH2_COLOR, ch2);
+                    });
+                } else {
+                ui.add_space(4.0);
                 ui.heading("CHANNELS");
                 ui.separator();
 
@@ -1131,6 +1151,7 @@ impl eframe::App for OscilloscopeApp {
                     ui.weak("Drag bars C and D vertically.");
                 }
 
+                }
                 ui.add_space(12.0);
                 ui.heading("CAPTURE FILE");
                 ui.separator();
@@ -1877,6 +1898,113 @@ fn save_viewport_jpg(
     Ok(path.to_path_buf())
 }
 
+
+#[derive(Clone, Copy, Default)]
+struct WaveformMeasurements {
+    frequency_hz: Option<f32>,
+    vpp: Option<f32>,
+    vmax_v: Option<f32>,
+    vmin_v: Option<f32>,
+    mean_v: Option<f32>,
+    rms_v: Option<f32>,
+    period_s: Option<f32>,
+    duty_percent: Option<f32>,
+    rise_time_s: Option<f32>,
+    fall_time_s: Option<f32>,
+}
+
+fn measure_waveform_full(samples: &[f32], sample_rate_hz: f32) -> WaveformMeasurements {
+    if samples.len() < 2 || !sample_rate_hz.is_finite() || sample_rate_hz <= 0.0 {
+        return WaveformMeasurements::default();
+    }
+    let min_v = samples.iter().copied().fold(f32::INFINITY, f32::min);
+    let max_v = samples.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    if !min_v.is_finite() || !max_v.is_finite() || max_v < min_v {
+        return WaveformMeasurements::default();
+    }
+    let mean = samples.iter().sum::<f32>() / samples.len() as f32;
+    let rms = (samples.iter().map(|v| v * v).sum::<f32>() / samples.len() as f32).sqrt();
+    let vpp = max_v - min_v;
+    if vpp <= f32::EPSILON {
+        return WaveformMeasurements {
+            vmax_v: Some(max_v), vmin_v: Some(min_v), mean_v: Some(mean),
+            rms_v: Some(rms), vpp: Some(vpp), ..Default::default()
+        };
+    }
+
+    let midpoint = (min_v + max_v) * 0.5;
+    let low_10 = min_v + vpp * 0.1;
+    let high_10 = min_v + vpp * 0.9;
+    let mut rising_mid = Vec::new();
+    let mut rising_10 = Vec::new();
+    let mut rising_90 = Vec::new();
+    let mut falling_90 = Vec::new();
+    let mut falling_10 = Vec::new();
+    let mut high_count = 0usize;
+    for &value in samples {
+        if value > midpoint { high_count += 1; }
+    }
+    for i in 1..samples.len() {
+        let a = samples[i - 1];
+        let b = samples[i];
+        let crossing = |level: f32| {
+            let fraction = if (b - a).abs() > f32::EPSILON { (level - a) / (b - a) } else { 0.0 };
+            (i as f32 - 1.0 + fraction.clamp(0.0, 1.0)) / sample_rate_hz
+        };
+        if a <= midpoint && b > midpoint { rising_mid.push(crossing(midpoint)); }
+        if a <= low_10 && b > low_10 { rising_10.push(crossing(low_10)); }
+        if a <= high_10 && b > high_10 { rising_90.push(crossing(high_10)); }
+        if a >= high_10 && b < high_10 { falling_90.push(crossing(high_10)); }
+        if a >= low_10 && b < low_10 { falling_10.push(crossing(low_10)); }
+    }
+    let period = if rising_mid.len() >= 2 {
+        let periods: Vec<f32> = rising_mid.windows(2).map(|w| w[1] - w[0]).filter(|p| *p > 0.0).collect();
+        if periods.is_empty() { None } else { Some(periods.iter().sum::<f32>() / periods.len() as f32) }
+    } else { None };
+    let rise = rising_10.first().zip(rising_90.first()).map(|(a,b)| (b-a).abs());
+    let fall = falling_90.first().zip(falling_10.first()).map(|(a,b)| (b-a).abs());
+    WaveformMeasurements {
+        frequency_hz: period.map(|p| 1.0 / p),
+        vpp: Some(vpp), vmax_v: Some(max_v), vmin_v: Some(min_v),
+        mean_v: Some(mean), rms_v: Some(rms), period_s: period,
+        duty_percent: Some(high_count as f32 * 100.0 / samples.len() as f32),
+        rise_time_s: rise, fall_time_s: fall,
+    }
+}
+
+fn draw_channel_measurements(ui: &mut egui::Ui, name: &str, color: Color32, m: WaveformMeasurements) {
+    ui.group(|ui| {
+        ui.set_min_width(105.0);
+        ui.colored_label(color, name);
+        ui.separator();
+        let rows = [
+            ("FREQ", m.frequency_hz.map(|v| format!("{:.3} kHz", v / 1000.0))),
+            ("Vpp", m.vpp.map(|v| format!("{v:.3} V"))),
+            ("Vmax", m.vmax_v.map(|v| format!("{v:+.3} V"))),
+            ("Vmin", m.vmin_v.map(|v| format!("{v:+.3} V"))),
+            ("Vmean", m.mean_v.map(|v| format!("{v:+.3} V"))),
+            ("Vrms", m.rms_v.map(|v| format!("{v:.3} V"))),
+            ("Period", m.period_s.map(format_time_value)),
+            ("Duty", m.duty_percent.map(|v| format!("{v:.1} %"))),
+            ("Rise", m.rise_time_s.map(format_time_value)),
+            ("Fall", m.fall_time_s.map(format_time_value)),
+        ];
+        for (label, value) in rows {
+            ui.horizontal(|ui| {
+                ui.weak(label);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(value.unwrap_or_else(|| "--".into()));
+                });
+            });
+        }
+    });
+}
+
+fn format_time_value(seconds: f32) -> String {
+    if seconds >= 1.0 { format!("{seconds:.3} s") }
+    else if seconds >= 0.001 { format!("{:.3} ms", seconds * 1000.0) }
+    else { format!("{:.3} us", seconds * 1_000_000.0) }
+}
 
 // Basic measurements calculated from the acquired voltage samples.
 // Frequency is estimated from rising crossings of the waveform midpoint.
