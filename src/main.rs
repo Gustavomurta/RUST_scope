@@ -69,6 +69,7 @@ enum TekControlCommand {
     ChannelScale(acquisition::tek_scope::Channel, f64),
     ChannelProbe(acquisition::tek_scope::Channel, f64),
     ChannelCoupling(acquisition::tek_scope::Channel, String),
+    ChannelBandwidthLimit(acquisition::tek_scope::Channel, bool),
     ChannelPosition(acquisition::tek_scope::Channel, f64),
     TriggerSettings {
         source: acquisition::tek_scope::TriggerSource,
@@ -90,6 +91,8 @@ struct OscilloscopeApp {
     ch2_probe_factor: f32,
     ch1_coupling: String,
     ch2_coupling: String,
+    ch1_bandwidth_limit: bool,
+    ch2_bandwidth_limit: bool,
     // Independent vertical offset for each channel, in volts.
     ch1_offset_v: f32,
     ch2_offset_v: f32,
@@ -164,6 +167,8 @@ impl Default for OscilloscopeApp {
             ch2_probe_factor: 1.0,
             ch1_coupling: String::from("DC"),
             ch2_coupling: String::from("DC"),
+            ch1_bandwidth_limit: false,
+            ch2_bandwidth_limit: false,
             ch1_offset_v: 0.0,
             ch2_offset_v: 0.0,
             drag_channel: None,
@@ -304,6 +309,13 @@ impl OscilloscopeApp {
                                     .map(|setup| { let _ = setup_tx.send(Ok(setup)); })
                                     .map_err(|error| format!("{:?} COUPLING readback failed: {error}", channel)))
                         },
+                        TekControlCommand::ChannelBandwidthLimit(channel, enabled) => {
+                            scope.set_channel_bandwidth_limit(channel, enabled)
+                                .map_err(|error| format!("{:?} BANDWIDTH LIMIT command failed: {error}", channel))
+                                .and_then(|()| scope.read_front_panel_setup()
+                                    .map(|setup| { let _ = setup_tx.send(Ok(setup)); })
+                                    .map_err(|error| format!("{:?} BANDWIDTH LIMIT readback failed: {error}", channel)))
+                        },
                         TekControlCommand::ChannelPosition(channel, value) => {
                             scope.set_channel_position(channel, value)
                                 .map_err(|error| format!("{:?} POSITION command failed: {error}", channel))
@@ -382,6 +394,8 @@ impl eframe::App for OscilloscopeApp {
                     self.ch2_probe_factor = setup.ch2_probe_factor as f32;
                     self.ch1_coupling = setup.ch1_coupling.clone();
                     self.ch2_coupling = setup.ch2_coupling.clone();
+                    self.ch1_bandwidth_limit = setup.ch1_bandwidth_limit;
+                    self.ch2_bandwidth_limit = setup.ch2_bandwidth_limit;
                     self.ch2_volts_div = setup.ch2_volts_per_div as f32;
                     self.ch2_offset_v = (setup.ch2_position_div * setup.ch2_volts_per_div) as f32;
                     self.trigger_source = match setup.trigger.source {
@@ -721,6 +735,19 @@ impl eframe::App for OscilloscopeApp {
                             self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into();
                         }
                     }
+                    let mut bw_limit = self.ch1_bandwidth_limit;
+                    if ui.checkbox(&mut bw_limit, "BW Limit 20 MHz").changed() {
+                        if let Some(control) = &self.tek_control_tx {
+                            if control.send(TekControlCommand::ChannelBandwidthLimit(acquisition::tek_scope::Channel::Ch1, bw_limit)).is_ok() {
+                                self.ch1_bandwidth_limit = bw_limit;
+                                self.acquisition_status = "Sending CH1 20 MHz bandwidth limit to TBS1062; waiting for readback...".into();
+                            } else {
+                                self.acquisition_status = "CH1 BANDWIDTH command queue is unavailable.".into();
+                            }
+                        } else {
+                            self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into();
+                        }
+                    }
                 }
                 if self.tek_mode {
                     let mut scale_index = VERTICAL_SCALE_OPTIONS.iter().enumerate()
@@ -809,6 +836,19 @@ impl eframe::App for OscilloscopeApp {
                                 self.acquisition_status = "Sending CH2 COUPLING to TBS1062; waiting for readback...".into();
                             } else {
                                 self.acquisition_status = "CH2 COUPLING command queue is unavailable.".into();
+                            }
+                        } else {
+                            self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into();
+                        }
+                    }
+                    let mut bw_limit = self.ch2_bandwidth_limit;
+                    if ui.checkbox(&mut bw_limit, "BW Limit 20 MHz").changed() {
+                        if let Some(control) = &self.tek_control_tx {
+                            if control.send(TekControlCommand::ChannelBandwidthLimit(acquisition::tek_scope::Channel::Ch2, bw_limit)).is_ok() {
+                                self.ch2_bandwidth_limit = bw_limit;
+                                self.acquisition_status = "Sending CH2 20 MHz bandwidth limit to TBS1062; waiting for readback...".into();
+                            } else {
+                                self.acquisition_status = "CH2 BANDWIDTH command queue is unavailable.".into();
                             }
                         } else {
                             self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into();
