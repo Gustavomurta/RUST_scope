@@ -400,6 +400,8 @@ pub struct ScopeSetup {
     pub ch2_coupling: String,
     pub ch1_bandwidth_limit: bool,
     pub ch2_bandwidth_limit: bool,
+    pub ch1_invert: bool,
+    pub ch2_invert: bool,
     pub trigger: TriggerSetup,
 }
 
@@ -499,6 +501,30 @@ impl TekScope {
             match channel {
                 Channel::Ch1 => setup.ch1_bandwidth_limit = actual,
                 Channel::Ch2 => setup.ch2_bandwidth_limit = actual,
+            }
+        }
+        Ok(())
+    }
+
+    /// Set the channel inversion state and verify the instrument readback.
+    pub fn set_channel_invert(&mut self, channel: Channel, enabled: bool) -> Result<(), TekError> {
+        let name = channel.scpi_name();
+        let requested = if enabled { "ON" } else { "OFF" };
+        self.tmc.send_scpi(&format!("{name}:INVERT {requested}"))?;
+        let actual = parse_bandwidth_limit(
+            &self.tmc.query(&format!("{name}:INVERT?"))?,
+            &format!("{name}:INVERT?"),
+        )?;
+        if actual != enabled {
+            return Err(TekError::Protocol(format!(
+                "{name}:INVERT was not applied: requested {requested}, instrument reports {}",
+                if actual { "ON" } else { "OFF" }
+            )));
+        }
+        if let Some(setup) = self.setup_cache.as_mut() {
+            match channel {
+                Channel::Ch1 => setup.ch1_invert = actual,
+                Channel::Ch2 => setup.ch2_invert = actual,
             }
         }
         Ok(())
@@ -651,6 +677,8 @@ impl TekScope {
             parse_channel_settings(&self.tmc.query("CH2?")?)?;
         let ch1_bandwidth_limit = parse_bandwidth_limit(&self.tmc.query("CH1:BANDWIDTH?")?, "CH1:BANDWIDTH?")?;
         let ch2_bandwidth_limit = parse_bandwidth_limit(&self.tmc.query("CH2:BANDWIDTH?")?, "CH2:BANDWIDTH?")?;
+        let ch1_invert = parse_bandwidth_limit(&self.tmc.query("CH1:INVERT?")?, "CH1:INVERT?")?;
+        let ch2_invert = parse_bandwidth_limit(&self.tmc.query("CH2:INVERT?")?, "CH2:INVERT?")?;
         let trigger = parse_trigger_setup(&mut self.tmc)?;
         let setup = ScopeSetup {
             timebase_s_div,
@@ -664,6 +692,8 @@ impl TekScope {
             ch2_coupling,
             ch1_bandwidth_limit,
             ch2_bandwidth_limit,
+            ch1_invert,
+            ch2_invert,
             trigger,
         };
         self.setup_cache = Some(setup.clone());
@@ -702,6 +732,8 @@ impl TekScope {
         setup.ch2_coupling = ch2_coupling;
         setup.ch1_bandwidth_limit = ch1_bandwidth_limit;
         setup.ch2_bandwidth_limit = ch2_bandwidth_limit;
+        setup.ch1_invert = ch1_invert;
+        setup.ch2_invert = ch2_invert;
         setup.trigger = trigger;
 
         // VOLTS/DIV and POSITION can both change WFMPre values (especially
