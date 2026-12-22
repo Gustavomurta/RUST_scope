@@ -798,12 +798,13 @@ mod tests {
 
     #[test]
     fn parses_channel_query_compact_response() {
-        let (probe, scale, position) = parse_channel_settings(
+        let (probe, scale, position, coupling) = parse_channel_settings(
             b"1.0E1;1.0E1;5.0E0;2.0E0;DC;OFF;OFF;\"V\""
         ).unwrap();
         assert!((probe - 10.0).abs() < 1e-12);
         assert!((scale - 5.0).abs() < 1e-12);
         assert!((position - 2.0).abs() < 1e-12);
+        assert_eq!(coupling, "DC");
     }
 
     #[test]
