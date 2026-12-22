@@ -609,9 +609,9 @@ impl TekScope {
     /// Poll the complete vertical front-panel setup for both channels.
     /// This keeps each displayed Y axis synchronized with external scope changes.
     pub fn read_front_panel_setup(&mut self) -> Result<ScopeSetup, TekError> {
-        let (ch1_probe_factor, ch1_volts_per_div, ch1_position_div) =
+        let (ch1_probe_factor, ch1_volts_per_div, ch1_position_div, ch1_coupling) =
             parse_channel_settings(&self.tmc.query("CH1?")?)?;
-        let (ch2_probe_factor, ch2_volts_per_div, ch2_position_div) =
+        let (ch2_probe_factor, ch2_volts_per_div, ch2_position_div, ch2_coupling) =
             parse_channel_settings(&self.tmc.query("CH2?")?)?;
         let trigger = parse_trigger_setup(&mut self.tmc)?;
 
@@ -788,7 +788,7 @@ mod tests {
 
     #[test]
     fn parses_channel_settings_verbose_colon_syntax() {
-        let (probe, scale, position) = parse_channel_settings(
+        let (probe, scale, position, _coupling) = parse_channel_settings(
             b"PROBE: 100;CURRENTPROBE: 100;SCALE: 5.0E-1;POSITION: -1.0E0;COUPLING: DC"
         ).unwrap();
         assert!((probe - 100.0).abs() < 1e-12);
