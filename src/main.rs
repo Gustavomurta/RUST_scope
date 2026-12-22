@@ -70,6 +70,7 @@ enum TekControlCommand {
     ChannelProbe(acquisition::tek_scope::Channel, f64),
     ChannelCoupling(acquisition::tek_scope::Channel, String),
     ChannelBandwidthLimit(acquisition::tek_scope::Channel, bool),
+    ChannelInvert(acquisition::tek_scope::Channel, bool),
     ChannelPosition(acquisition::tek_scope::Channel, f64),
     TriggerSettings {
         source: acquisition::tek_scope::TriggerSource,
@@ -93,6 +94,8 @@ struct OscilloscopeApp {
     ch2_coupling: String,
     ch1_bandwidth_limit: bool,
     ch2_bandwidth_limit: bool,
+    ch1_invert: bool,
+    ch2_invert: bool,
     // Independent vertical offset for each channel, in volts.
     ch1_offset_v: f32,
     ch2_offset_v: f32,
@@ -169,6 +172,8 @@ impl Default for OscilloscopeApp {
             ch2_coupling: String::from("DC"),
             ch1_bandwidth_limit: false,
             ch2_bandwidth_limit: false,
+            ch1_invert: false,
+            ch2_invert: false,
             ch1_offset_v: 0.0,
             ch2_offset_v: 0.0,
             drag_channel: None,
@@ -316,6 +321,13 @@ impl OscilloscopeApp {
                                     .map(|setup| { let _ = setup_tx.send(Ok(setup)); })
                                     .map_err(|error| format!("{:?} BANDWIDTH LIMIT readback failed: {error}", channel)))
                         },
+                        TekControlCommand::ChannelInvert(channel, enabled) => {
+                            scope.set_channel_invert(channel, enabled)
+                                .map_err(|error| format!("{:?} INVERT command failed: {error}", channel))
+                                .and_then(|()| scope.read_front_panel_setup()
+                                    .map(|setup| { let _ = setup_tx.send(Ok(setup)); })
+                                    .map_err(|error| format!("{:?} INVERT readback failed: {error}", channel)))
+                        },
                         TekControlCommand::ChannelPosition(channel, value) => {
                             scope.set_channel_position(channel, value)
                                 .map_err(|error| format!("{:?} POSITION command failed: {error}", channel))
@@ -396,6 +408,8 @@ impl eframe::App for OscilloscopeApp {
                     self.ch2_coupling = setup.ch2_coupling.clone();
                     self.ch1_bandwidth_limit = setup.ch1_bandwidth_limit;
                     self.ch2_bandwidth_limit = setup.ch2_bandwidth_limit;
+                    self.ch1_invert = setup.ch1_invert;
+                    self.ch2_invert = setup.ch2_invert;
                     self.ch2_volts_div = setup.ch2_volts_per_div as f32;
                     self.ch2_offset_v = (setup.ch2_position_div * setup.ch2_volts_per_div) as f32;
                     self.trigger_source = match setup.trigger.source {
@@ -749,6 +763,19 @@ impl eframe::App for OscilloscopeApp {
                             self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into();
                         }
                     }
+                    let mut invert = self.ch1_invert;
+                    if ui.checkbox(&mut invert, "Invert").changed() {
+                        if let Some(control) = &self.tek_control_tx {
+                            if control.send(TekControlCommand::ChannelInvert(acquisition::tek_scope::Channel::Ch1, invert)).is_ok() {
+                                self.ch1_invert = invert;
+                                self.acquisition_status = "Sending CH1 INVERT to TBS1062; waiting for readback...".into();
+                            } else {
+                                self.acquisition_status = "CH1 INVERT command queue is unavailable.".into();
+                            }
+                        } else {
+                            self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into();
+                        }
+                    }
                 }
                 });
                 ui.horizontal(|ui| {
@@ -854,6 +881,19 @@ impl eframe::App for OscilloscopeApp {
                                 self.acquisition_status = "Sending CH2 20 MHz bandwidth limit to TBS1062; waiting for readback...".into();
                             } else {
                                 self.acquisition_status = "CH2 BANDWIDTH command queue is unavailable.".into();
+                            }
+                        } else {
+                            self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into();
+                        }
+                    }
+                    let mut invert = self.ch2_invert;
+                    if ui.checkbox(&mut invert, "Invert").changed() {
+                        if let Some(control) = &self.tek_control_tx {
+                            if control.send(TekControlCommand::ChannelInvert(acquisition::tek_scope::Channel::Ch2, invert)).is_ok() {
+                                self.ch2_invert = invert;
+                                self.acquisition_status = "Sending CH2 INVERT to TBS1062; waiting for readback...".into();
+                            } else {
+                                self.acquisition_status = "CH2 INVERT command queue is unavailable.".into();
                             }
                         } else {
                             self.acquisition_status = "TBS1062 control session is unavailable; press RUN.".into();
