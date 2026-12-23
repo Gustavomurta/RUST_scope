@@ -1,6 +1,6 @@
 # RUST_Scope 1.5.6 — Refresh Tektronix setup on source activation
 
-When `Use Tektronix TBS1062` is enabled, the application now opens a short-lived USBTMC session on a background thread and queries the instrument's current:
+When `Use Tektronix TBS1062` is enabled, the application opens a short-lived USBTMC session on a background thread and queries the instrument's current:
 
 - `HORIZONTAL:MAIN:SCALE?` — timebase
 - `CH1?` — CH1 scale and vertical position
