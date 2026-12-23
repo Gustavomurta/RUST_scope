@@ -12,11 +12,13 @@ RUST_scope is a graphical application for acquiring, displaying, measuring, savi
 - RUN, STOP, and SINGLE acquisition controls.
 - Tektronix TBS1062 USBTMC communication.
 - Independent channel vertical scale and position.
+- Independent channel coupling selection (AC, DC, and GND) for the TBS1062.
 - Probe attenuation selection: 1X, 10X, and 100X.
 - Horizontal timebase display and configuration.
 - Trigger controls and waveform visualization.
 - Time measurements with cursors A and B.
 - Amplitude measurements with cursors C and D.
+- Permanently visible MEASUREMENTS panel with CH1/CH2 frequency and Vpp readings.
 - Dark and Light interface themes.
 - JPEG screenshots.
 - Capture save and load.
