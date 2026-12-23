@@ -73,14 +73,31 @@ The interface provides trigger source, slope, mode, and level controls, as well 
 
 ## 9. Measurements
 
-The MEASUREMENTS panel is permanently visible in the lower part of the application window; it no longer has a separate Show measurements option.
+The MEASUREMENTS tab contains the **AUTOMATIC MEASUREMENTS** panel. It is displayed for the currently shown acquisition and presents separate measurement columns for CH1 and CH2.
 
-The panel displays frequency and peak-to-peak voltage (Vpp) readings for CH1 and CH2. In TBS1062 mode, these readings are calculated from the acquired waveform data; in simulator mode, they are calculated from the generated waveform parameters.
+The panel reports the following measurements for each channel:
+
+| Measurement | Meaning | Unit |
+|---|---|---|
+| FREQ | Signal frequency | Hz (displayed with an appropriate scale, such as kHz) |
+| Vpp | Peak-to-peak voltage | V |
+| Vmax | Maximum voltage | V |
+| Vmin | Minimum voltage | V |
+| Vmean | Mean voltage | V |
+| Vrms | Root-mean-square voltage | V |
+| Period | Signal period | s (displayed with an appropriate scale, such as µs) |
+| Duty | Duty cycle | % |
+| Rise | Rise time | s (displayed with an appropriate scale) |
+| Fall | Fall time | s (displayed with an appropriate scale) |
+
+The values are calculated from the waveform of the currently displayed acquisition. CH1 and CH2 are measured independently. The panel therefore updates to reflect the waveform currently being viewed, including a loaded capture.
+
+### Cursor measurements
 
 - **Cursors A and B:** vertical cursors used for time measurements.
 - **Cursors C and D:** horizontal cursors used for amplitude measurements.
 
-The measurement panel presents the corresponding differences based on cursor positions.
+The cursor readouts report the corresponding differences based on cursor positions.
 
 ## 10. Screenshots and captures
 
