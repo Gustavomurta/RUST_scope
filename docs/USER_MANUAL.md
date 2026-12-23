@@ -47,7 +47,17 @@ CH1 and CH2 have independent controls, including channel enable, vertical scale,
 
 Probe attenuation options are 1X, 10X, and 100X. The selected value is used by the application when interpreting and displaying the channel voltage. The physical probe must be set to the matching attenuation.
 
-When using the TBS1062, the application can refresh instrument timebase and channel scale/position values. Refer to [Probe Configuration](PROBE_CONFIGURATION.md).
+### Channel coupling (Tektronix TBS1062)
+
+In TBS1062 mode, CH1 and CH2 provide independent input coupling controls:
+
+- **AC:** AC coupling.
+- **DC:** DC coupling.
+- **GND:** ground coupling.
+
+The selected coupling is sent to the corresponding channel of the TBS1062. RUST_scope reads the channel setup back from the instrument to confirm the setting and refresh the displayed setup. CH1 and CH2 can use different coupling settings.
+
+When using the TBS1062, the application can refresh instrument timebase and channel scale/position values, as well as channel coupling. Refer to [Probe Configuration](PROBE_CONFIGURATION.md).
 
 ## 7. Timebase
 
@@ -62,6 +72,10 @@ The interface provides trigger source, slope, mode, and level controls, as well 
 **Current limitation:** these trigger controls are used by the internal simulator. They do not constitute a complete remote trigger-configuration interface for the TBS1062.
 
 ## 9. Measurements
+
+The MEASUREMENTS panel is permanently visible in the lower part of the application window; it no longer has a separate Show measurements option.
+
+The panel displays frequency and peak-to-peak voltage (Vpp) readings for CH1 and CH2. In TBS1062 mode, these readings are calculated from the acquired waveform data; in simulator mode, they are calculated from the generated waveform parameters.
 
 - **Cursors A and B:** vertical cursors used for time measurements.
 - **Cursors C and D:** horizontal cursors used for amplitude measurements.
