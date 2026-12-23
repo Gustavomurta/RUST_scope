@@ -6,8 +6,10 @@ Notable project changes are recorded here. Historical implementation notes are p
 
 - Added asynchronous refresh of selected TBS1062 front-panel setup values.
 - Refreshed horizontal timebase and CH1/CH2 vertical scale and position.
-- Coordinated setup refresh and acquisition work to avoid overlapping USBTMC sessions.
+- Added independent CH1 and CH2 input coupling controls for AC, DC, and GND in TBS1062 mode, with instrument readback verification.
+- Kept the MEASUREMENTS panel permanently visible and removed the separate Show measurements option.
 - Continued the existing dual-channel acquisition and display workflow.
+- Improved capture review so loaded waveform settings, including the horizontal timebase, remain displayed instead of being overwritten by a later setup refresh.
 
 ## [1.5.5]
 
