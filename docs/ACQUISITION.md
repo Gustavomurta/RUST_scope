@@ -21,7 +21,11 @@ This differs from the earlier sequential-read implementation, which did not guar
 
 ## 4. Setup synchronization
 
-When the TBS1062 source is enabled, the application can asynchronously read the horizontal timebase and channel scale/position settings. The setup refresh and acquisition worker coordinate access to the USBTMC device to avoid overlapping sessions.
+When the TBS1062 source is enabled, the application can asynchronously read the horizontal timebase and channel setup values. The setup includes each channel's probe factor, vertical scale, vertical position, and input coupling (AC, DC, or GND), together with the trigger setup values currently read by the application.
+
+The application also sends channel coupling changes through the instrument-control worker. After a coupling command, it reads the front-panel setup back from the TBS1062 and updates the application state from the confirmed values.
+
+The setup refresh and acquisition worker coordinate access to the USBTMC device to avoid overlapping sessions.
 
 Not every front-panel setting is currently refreshed. Refer to [Hardware TBS1062](HARDWARE_TBS1062.md).
 
@@ -41,11 +45,12 @@ When testing a physical TBS1062:
 
 1. Confirm that Windows recognizes the instrument through WinUSB.
 2. Select the TBS1062 acquisition source.
-3. Confirm that setup values refresh.
+3. Confirm that setup values refresh, including channel coupling.
 4. Test RUN, STOP, and SINGLE.
 5. Test CH1 and CH2 independently.
-6. Test dual-channel acquisition and compare the displayed channel positions with the instrument.
-7. Verify that probe attenuation settings match the physical probes.
-8. Confirm that capture save/load retains the intended waveform and channel metadata.
+6. Test AC, DC, and GND coupling on each channel and confirm the instrument readback.
+7. Test dual-channel acquisition and compare the displayed channel positions with the instrument.
+8. Verify that probe attenuation settings match the physical probes.
+9. Confirm that capture save/load retains the intended waveform and channel metadata.
 
 Hardware validation must be performed with the actual instrument. A simulator test does not verify USBTMC communication.
