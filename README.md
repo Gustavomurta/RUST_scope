@@ -16,9 +16,10 @@ RUST_scope is a graphical application for acquiring, displaying, measuring, savi
 - Probe attenuation selection: 1X, 10X, and 100X.
 - Horizontal timebase display and configuration.
 - Trigger controls and waveform visualization.
+- Automatic measurements for each channel: FREQ, Vpp, Vmax, Vmin, Vmean, Vrms, Period, Duty, Rise, and Fall.
 - Time measurements with cursors A and B.
 - Amplitude measurements with cursors C and D.
-- Permanently visible MEASUREMENTS panel with CH1/CH2 frequency and Vpp readings.
+- Permanently visible MEASUREMENTS panel.
 - Dark and Light interface themes.
 - JPEG screenshots.
 - Capture save and load.
